@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `Jbig2Image::try_resize()`, `Page::parse_info_with_budget()`,
     `Page::add_result_with_budget()`, `SymbolDict::try_new()` and
     `PatternDict::try_from_collective()`
+- CI job running the library tests on a 32-bit target (i686-unknown-linux-gnu)
 
 ### Changed
 - MSRV is 1.78.0 instead of 1.56.0, on which this code did not build
