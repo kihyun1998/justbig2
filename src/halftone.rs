@@ -5,7 +5,8 @@
 
 use alloc::vec::Vec;
 
-use crate::error::Result;
+use crate::budget::Budget;
+use crate::error::{Jbig2Error, Result};
 use crate::image::{ComposeOp, Jbig2Image};
 
 /// A pattern dictionary — array of pattern tile images.
@@ -56,10 +57,39 @@ impl PatternDict {
     /// Extract individual patterns from a collective bitmap.
     /// The collective bitmap has all patterns laid out horizontally:
     /// pattern[i] occupies columns [i*hpw, (i+1)*hpw).
+    ///
+    /// # Panics
+    ///
+    /// Panics where [`try_from_collective`](PatternDict::try_from_collective)
+    /// with an unlimited budget would fail.
     pub fn from_collective(collective: &Jbig2Image, hpw: u32, hph: u32, n_patterns: u32) -> Self {
-        let mut patterns = Vec::with_capacity(n_patterns as usize);
+        Self::try_from_collective(collective, hpw, hph, n_patterns, &mut Budget::unlimited())
+            .expect("pattern dictionary size overflows")
+    }
+
+    /// [`from_collective`](PatternDict::from_collective), charging the
+    /// pattern slots and each pattern bitmap to `budget` before allocating.
+    ///
+    /// Fails with [`Jbig2Error::InvalidData`] if `n_patterns * hpw` or a
+    /// size overflows, and with [`Jbig2Error::LimitExceeded`] when the
+    /// budget runs out.
+    pub fn try_from_collective(
+        collective: &Jbig2Image,
+        hpw: u32,
+        hph: u32,
+        n_patterns: u32,
+        budget: &mut Budget,
+    ) -> Result<Self> {
+        let overflow = || Jbig2Error::InvalidData("pattern dictionary size overflows".into());
+        n_patterns.checked_mul(hpw).ok_or_else(overflow)?;
+        let n = usize::try_from(n_patterns).map_err(|_| overflow())?;
+        let slot_bytes = n
+            .checked_mul(core::mem::size_of::<Jbig2Image>())
+            .ok_or_else(overflow)?;
+        budget.charge(slot_bytes)?;
+        let mut patterns = Vec::with_capacity(n);
         for i in 0..n_patterns {
-            let mut pat = Jbig2Image::new(hpw, hph);
+            let mut pat = Jbig2Image::try_new(hpw, hph, budget)?;
             for y in 0..hph {
                 for x in 0..hpw {
                     let px = collective.get_pixel(i * hpw + x, y);
@@ -68,11 +98,7 @@ impl PatternDict {
             }
             patterns.push(pat);
         }
-        PatternDict {
-            patterns,
-            hpw,
-            hph,
-        }
+        Ok(PatternDict { patterns, hpw, hph })
     }
 }
 

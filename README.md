@@ -63,6 +63,25 @@ decoder.set_global_segments(cached);
 decoder.write(&stream)?;
 ```
 
+### Untrusted input
+
+The input declares the sizes the decoder allocates, so a stream of a few
+hundred bytes can ask for gigabytes. The `*_with_limit` functions take a limit
+in bytes for one decode and fail with `Jbig2Error::LimitExceeded` before an
+allocation would pass it. The limit counts the page bitmap, every region
+bitmap, symbol dictionary slots and, with globals, the globals stream too.
+
+```rust
+const LIMIT: usize = 256 * 1024 * 1024;
+
+let pages = justbig2::decode_with_limit(&data, LIMIT)?;
+let pages = justbig2::decode_embedded_with_limit(&stream, LIMIT)?;
+let pages = justbig2::decode_embedded_with_globals_and_limit(&stream, &globals, LIMIT)?;
+```
+
+The functions without a limit still reject a bitmap of more than `u32::MAX`
+bytes as `Jbig2Error::InvalidData`.
+
 ### Streaming decoder
 
 ```rust

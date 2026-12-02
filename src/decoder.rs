@@ -4,6 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::arith::{ArithCx, ArithState};
+use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
 use crate::generic::{self, GenericRegionParams};
 use crate::header::{FileHeader, Organization};
@@ -43,6 +44,7 @@ pub struct Decoder {
     pub(crate) current_page: usize,
     pub(crate) file_header: Option<FileHeader>,
     pub(crate) global_segments: Vec<StoredSegment>,
+    pub(crate) budget: Budget,
 }
 
 impl Default for Decoder {
@@ -65,6 +67,7 @@ impl Decoder {
             current_page: 0,
             file_header: None,
             global_segments: Vec::new(),
+            budget: Budget::unlimited(),
         }
     }
 
@@ -81,6 +84,7 @@ impl Decoder {
             current_page: 0,
             file_header: None,
             global_segments: Vec::new(),
+            budget: Budget::unlimited(),
         }
     }
 
@@ -115,7 +119,10 @@ impl Decoder {
     /// ```
     pub fn set_globals(&mut self, globals_data: &[u8]) -> Result<()> {
         let mut tmp = Decoder::new_embedded();
-        tmp.write(globals_data)?;
+        tmp.budget = self.budget;
+        let written = tmp.write(globals_data);
+        self.budget = tmp.budget;
+        written?;
         self.global_segments = tmp.segments;
         Ok(())
     }
@@ -137,19 +144,6 @@ impl Decoder {
         let mut tmp = Decoder::new_embedded();
         tmp.write(globals_data)?;
         Ok(tmp.segments)
-    }
-
-    /// Find a stored segment by number, searching local segments first,
-    /// then global segments.
-    fn find_segment(&self, seg_number: u32) -> Option<&StoredSegment> {
-        self.segments
-            .iter()
-            .find(|s| s.header.number == seg_number)
-            .or_else(|| {
-                self.global_segments
-                    .iter()
-                    .find(|s| s.header.number == seg_number)
-            })
     }
 
     /// Internal: process buffered data through the state machine.
@@ -238,7 +232,11 @@ impl Decoder {
             Some(SegmentType::PageInformation) => {
                 let data = self.segments[seg_idx].data.clone();
                 self.ensure_page(page_assoc);
-                self.pages[self.current_page].parse_info(page_assoc, &data)?;
+                self.pages[self.current_page].parse_info_with_budget(
+                    page_assoc,
+                    &data,
+                    &mut self.budget,
+                )?;
             }
             Some(SegmentType::EndOfPage) => {
                 self.pages[self.current_page].complete();
@@ -302,7 +300,7 @@ impl Decoder {
         let offset = 18 + gbat_size;
         let region_data = &data[offset..];
 
-        let mut image = Jbig2Image::new(rsi.width, rsi.height);
+        let mut image = Jbig2Image::try_new(rsi.width, rsi.height, &mut self.budget)?;
 
         if params.mmr {
             mmr::decode_generic_mmr(region_data, &mut image)?;
@@ -314,7 +312,13 @@ impl Decoder {
         }
 
         let op = compose_op_from_u8(rsi.op);
-        self.pages[self.current_page].add_result(&image, rsi.x, rsi.y, op)?;
+        self.pages[self.current_page].add_result_with_budget(
+            &image,
+            rsi.x,
+            rsi.y,
+            op,
+            &mut self.budget,
+        )?;
 
         Ok(())
     }
@@ -322,22 +326,15 @@ impl Decoder {
     /// Decode a symbol dictionary segment (type 0) — simplified.
     fn decode_symbol_dictionary(&mut self, seg_idx: usize) -> Result<()> {
         let data = self.segments[seg_idx].data.clone();
-        let referred = self.segments[seg_idx].header.referred_to_segments.clone();
+        let referred = &self.segments[seg_idx].header.referred_to_segments;
 
         // Collect input symbol dictionaries from referred segments (local + global)
-        let mut input_dicts: Vec<SymbolDict> = Vec::new();
-        for ref_seg_num in &referred {
-            if let Some(seg) = self.find_segment(*ref_seg_num) {
-                if let Some(ref sd) = seg.symbol_dict {
-                    input_dicts.push(sd.clone());
-                }
-            }
-        }
-        let sdnuminsyms: u32 = input_dicts.iter().map(|d| d.n_symbols()).sum();
+        let input_dicts = referred_symbol_dicts(&self.segments, &self.global_segments, referred);
+        let sdnuminsyms = total_symbols(&input_dicts)?;
 
         if let Some((mut params, _offset)) = SymbolDictParams::parse(&data) {
             params.sdnuminsyms = sdnuminsyms;
-            let dict = SymbolDict::new(params.sdnumnewsyms);
+            let dict = SymbolDict::try_new(params.sdnumnewsyms, &mut self.budget)?;
             self.segments[seg_idx].symbol_dict = Some(dict);
         }
         Ok(())
@@ -353,23 +350,15 @@ impl Decoder {
         let rsi = RegionSegmentInfo::parse(&data[..17])?;
 
         // Collect referred-to symbol dictionaries (local + global)
-        let referred = self.segments[seg_idx].header.referred_to_segments.clone();
-        let mut dicts: Vec<SymbolDict> = Vec::new();
-        for ref_seg_num in &referred {
-            if let Some(seg) = self.find_segment(*ref_seg_num) {
-                if let Some(ref sd) = seg.symbol_dict {
-                    dicts.push(sd.clone());
-                }
-            }
-        }
+        let referred = &self.segments[seg_idx].header.referred_to_segments;
+        let dict_refs = referred_symbol_dicts(&self.segments, &self.global_segments, referred);
 
         // Parse text region params from data[17..]
         if let Some((params, offset)) = crate::text::TextRegionParams::parse(&data[17..]) {
             let region_data = &data[17 + offset..];
-            let dict_refs: Vec<&SymbolDict> = dicts.iter().collect();
-            let sbnumsyms: u32 = dict_refs.iter().map(|d| d.n_symbols()).sum();
+            let sbnumsyms = total_symbols(&dict_refs)?;
 
-            let mut image = Jbig2Image::new(rsi.width, rsi.height);
+            let mut image = Jbig2Image::try_new(rsi.width, rsi.height, &mut self.budget)?;
 
             if !params.sbhuff && sbnumsyms > 0 {
                 let mut as_ = ArithState::new(region_data)?;
@@ -379,7 +368,13 @@ impl Decoder {
             }
 
             let op = compose_op_from_u8(rsi.op);
-            self.pages[self.current_page].add_result(&image, rsi.x, rsi.y, op)?;
+            self.pages[self.current_page].add_result_with_budget(
+                &image,
+                rsi.x,
+                rsi.y,
+                op,
+                &mut self.budget,
+            )?;
         }
 
         Ok(())
@@ -395,6 +390,31 @@ impl Decoder {
         self.current_page = self.pages.len();
         self.pages.push(Page::new());
     }
+}
+
+fn referred_symbol_dicts<'a>(
+    segments: &'a [StoredSegment],
+    global_segments: &'a [StoredSegment],
+    referred: &[u32],
+) -> Vec<&'a SymbolDict> {
+    referred
+        .iter()
+        .filter_map(|&number| {
+            segments
+                .iter()
+                .chain(global_segments)
+                .find(|s| s.header.number == number)
+        })
+        .filter_map(|s| s.symbol_dict.as_ref())
+        .collect()
+}
+
+fn total_symbols(dicts: &[&SymbolDict]) -> Result<u32> {
+    dicts.iter().try_fold(0u32, |total, d| {
+        total
+            .checked_add(d.n_symbols())
+            .ok_or_else(|| Jbig2Error::InvalidData("symbol count overflows u32".into()))
+    })
 }
 
 fn compose_op_from_u8(v: u8) -> ComposeOp {

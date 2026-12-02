@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 
 // Internal modules
 pub mod error;
+pub mod budget;
 pub mod image;
 pub mod bitreader;
 pub mod arith;
@@ -83,24 +84,24 @@ impl Decoder {
 
 /// Convenience: decode a complete JBIG2 byte stream in one call.
 pub fn decode(data: &[u8]) -> Result<Vec<Page>> {
-    let mut decoder = Decoder::new();
-    decoder.write(data)?;
-    let mut pages = Vec::new();
-    while let Some(page) = decoder.page() {
-        pages.push(page);
-    }
-    Ok(pages)
+    decode_all(Decoder::new(), None, data)
+}
+
+/// [`decode`], failing with [`Jbig2Error::LimitExceeded`] before the decode
+/// would allocate more than `limit` bytes in total for bitmaps and symbol
+/// dictionary slots.
+pub fn decode_with_limit(data: &[u8], limit: usize) -> Result<Vec<Page>> {
+    decode_all(with_budget(Decoder::new(), limit), None, data)
 }
 
 /// Convenience: decode an embedded (headerless) JBIG2 stream.
 pub fn decode_embedded(data: &[u8]) -> Result<Vec<Page>> {
-    let mut decoder = Decoder::new_embedded();
-    decoder.write(data)?;
-    let mut pages = Vec::new();
-    while let Some(page) = decoder.page() {
-        pages.push(page);
-    }
-    Ok(pages)
+    decode_all(Decoder::new_embedded(), None, data)
+}
+
+/// [`decode_embedded`] with the limit of [`decode_with_limit`].
+pub fn decode_embedded_with_limit(data: &[u8], limit: usize) -> Result<Vec<Page>> {
+    decode_all(with_budget(Decoder::new_embedded(), limit), None, data)
 }
 
 /// Convenience: decode an embedded JBIG2 stream with global segment data.
@@ -113,8 +114,32 @@ pub fn decode_embedded(data: &[u8]) -> Result<Vec<Page>> {
 /// [`Decoder::parse_globals()`] once and [`Decoder::set_global_segments()`]
 /// on each decoder instead, to avoid re-parsing.
 pub fn decode_embedded_with_globals(data: &[u8], globals: &[u8]) -> Result<Vec<Page>> {
-    let mut decoder = Decoder::new_embedded();
-    decoder.set_globals(globals)?;
+    decode_all(Decoder::new_embedded(), Some(globals), data)
+}
+
+/// [`decode_embedded_with_globals`] with the limit of [`decode_with_limit`],
+/// counted across the globals and the stream together.
+pub fn decode_embedded_with_globals_and_limit(
+    data: &[u8],
+    globals: &[u8],
+    limit: usize,
+) -> Result<Vec<Page>> {
+    decode_all(
+        with_budget(Decoder::new_embedded(), limit),
+        Some(globals),
+        data,
+    )
+}
+
+fn with_budget(mut decoder: Decoder, limit: usize) -> Decoder {
+    decoder.budget = budget::Budget::new(limit);
+    decoder
+}
+
+fn decode_all(mut decoder: Decoder, globals: Option<&[u8]>, data: &[u8]) -> Result<Vec<Page>> {
+    if let Some(globals) = globals {
+        decoder.set_globals(globals)?;
+    }
     decoder.write(data)?;
     let mut pages = Vec::new();
     while let Some(page) = decoder.page() {

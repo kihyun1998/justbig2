@@ -2,7 +2,7 @@ use crate::segment::{SegmentHeader, SegmentType};
 
 /// Build a minimal segment header bytes:
 /// 4 bytes number + 1 byte flags + 1 byte rtscarf + ref_segs + 1 byte page + 4 bytes data_length
-fn make_segment_header(number: u32, seg_type: u8, referred: &[u8], page: u8, data_len: u32) -> Vec<u8> {
+pub(super) fn make_segment_header(number: u32, seg_type: u8, referred: &[u8], page: u8, data_len: u32) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(&number.to_be_bytes());
     buf.push(seg_type); // flags (type in lower 6 bits)

@@ -16,3 +16,4 @@ mod symbol_dict;
 mod text;
 mod halftone;
 mod api;
+mod budget;

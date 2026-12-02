@@ -1,5 +1,6 @@
 //! JBIG2 page management (ITU T.88 7.4.8).
 
+use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
 use crate::image::{ComposeOp, Jbig2Image};
 
@@ -54,6 +55,17 @@ impl Page {
 
     /// Parse page info segment data (7.4.8) and initialize the page.
     pub fn parse_info(&mut self, page_number: u32, data: &[u8]) -> Result<()> {
+        self.parse_info_with_budget(page_number, data, &mut Budget::unlimited())
+    }
+
+    /// [`parse_info`](Page::parse_info), charging the page bitmap to `budget`
+    /// before allocating it.
+    pub fn parse_info_with_budget(
+        &mut self,
+        page_number: u32,
+        data: &[u8],
+        budget: &mut Budget,
+    ) -> Result<()> {
         if data.len() < 19 {
             return Err(Jbig2Error::InvalidData("page info segment too short".into()));
         }
@@ -95,7 +107,7 @@ impl Page {
         } else {
             self.height
         };
-        let mut image = Jbig2Image::new(self.width, img_height);
+        let mut image = Jbig2Image::try_new(self.width, img_height, budget)?;
 
         // Default pixel value (bit 2 of flags)
         if self.flags & 4 != 0 {
@@ -108,6 +120,19 @@ impl Page {
 
     /// Composite a result image onto this page.
     pub fn add_result(&mut self, src: &Jbig2Image, x: u32, y: u32, op: ComposeOp) -> Result<()> {
+        self.add_result_with_budget(src, x, y, op, &mut Budget::unlimited())
+    }
+
+    /// [`add_result`](Page::add_result), charging a striped page's growth to
+    /// `budget` before allocating it.
+    pub fn add_result_with_budget(
+        &mut self,
+        src: &Jbig2Image,
+        x: u32,
+        y: u32,
+        op: ComposeOp,
+        budget: &mut Budget,
+    ) -> Result<()> {
         let image = self.image.as_mut().ok_or_else(|| {
             Jbig2Error::InvalidData("page has no image".into())
         })?;
@@ -118,7 +143,7 @@ impl Page {
                 Jbig2Error::InvalidData("page height overflow".into())
             })?;
             if image.height < new_height {
-                image.resize(image.width, new_height, self.flags & 4 != 0);
+                image.try_resize(image.width, new_height, self.flags & 4 != 0, budget)?;
             }
         }
 

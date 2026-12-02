@@ -1,7 +1,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::error::Result;
+use crate::budget::Budget;
+use crate::error::{Jbig2Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeOp {
@@ -21,15 +22,31 @@ pub struct Jbig2Image {
 }
 
 impl Jbig2Image {
+    /// Create a blank image.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the image would hold more than `u32::MAX` bytes; use
+    /// [`try_new`](Jbig2Image::try_new) to get an error instead.
     pub fn new(width: u32, height: u32) -> Self {
-        let stride = (width + 7) / 8;
-        let len = (stride * height) as usize;
-        Jbig2Image {
+        Self::try_new(width, height, &mut Budget::unlimited()).expect("image size overflows u32")
+    }
+
+    /// Create a blank image, charging its bytes to `budget` before
+    /// allocating.
+    ///
+    /// Fails with [`Jbig2Error::InvalidData`] if the image would hold more
+    /// than `u32::MAX` bytes, and with [`Jbig2Error::LimitExceeded`] if the
+    /// budget has fewer bytes left than the image needs.
+    pub fn try_new(width: u32, height: u32, budget: &mut Budget) -> Result<Self> {
+        let (stride, len) = layout(width, height)?;
+        budget.charge(len)?;
+        Ok(Jbig2Image {
             width,
             height,
             stride,
             data: vec![0u8; len],
-        }
+        })
     }
 
     pub fn get_pixel(&self, x: u32, y: u32) -> u8 {
@@ -60,16 +77,36 @@ impl Jbig2Image {
     }
 
     /// Resize the image, preserving existing content. New rows are filled with `fill_value`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the image would hold more than `u32::MAX` bytes; use
+    /// [`try_resize`](Jbig2Image::try_resize) to get an error instead.
     pub fn resize(&mut self, new_width: u32, new_height: u32, fill_black: bool) {
-        let new_stride = (new_width + 7) / 8;
-        let new_len = (new_stride * new_height) as usize;
+        self.try_resize(new_width, new_height, fill_black, &mut Budget::unlimited())
+            .expect("image size overflows u32")
+    }
+
+    /// Resize the image, preserving existing content, charging the bytes it
+    /// adds to `budget` before allocating them.
+    ///
+    /// Fails as [`try_new`](Jbig2Image::try_new) does, leaving the image
+    /// unchanged.
+    pub fn try_resize(
+        &mut self,
+        new_width: u32,
+        new_height: u32,
+        fill_black: bool,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        let (new_stride, new_len) = layout(new_width, new_height)?;
         let fill = if fill_black { 0xFF } else { 0x00 };
 
         if new_stride == self.stride {
-            // Same stride — just extend/truncate
+            budget.charge(new_len.saturating_sub(self.data.len()))?;
             self.data.resize(new_len, fill);
         } else {
-            // Different stride — need to copy row by row
+            budget.charge(new_len)?;
             let mut new_data = vec![fill; new_len];
             let copy_rows = self.height.min(new_height);
             let copy_bytes = self.stride.min(new_stride) as usize;
@@ -85,6 +122,7 @@ impl Jbig2Image {
         self.width = new_width;
         self.height = new_height;
         self.stride = new_stride;
+        Ok(())
     }
 
     pub fn compose(&mut self, src: &Jbig2Image, dx: i32, dy: i32, op: ComposeOp) -> Result<()> {
@@ -118,4 +156,16 @@ impl Jbig2Image {
         }
         Ok(())
     }
+}
+
+fn layout(width: u32, height: u32) -> Result<(u32, usize)> {
+    let stride = width / 8 + u32::from(width % 8 != 0);
+    let len = stride
+        .checked_mul(height)
+        .ok_or_else(|| Jbig2Error::InvalidData("image size overflows u32".into()))?;
+    let len = usize::try_from(len)
+        .ok()
+        .filter(|&len| len <= isize::MAX as usize)
+        .ok_or_else(|| Jbig2Error::InvalidData("image size overflows isize".into()))?;
+    Ok((stride, len))
 }

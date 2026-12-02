@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-02
+
+### Added
+- Allocation limit for decoding untrusted input
+  - `decode_with_limit()`, `decode_embedded_with_limit()` and
+    `decode_embedded_with_globals_and_limit()` take a limit in bytes for one
+    decode, counted across the page bitmap (striped growth included), every
+    generic and text region bitmap, symbol dictionary slots and the globals
+    stream. A request that would pass it fails before it allocates.
+  - `Jbig2Error::LimitExceeded`
+  - `budget::Budget`, and the budget-taking `Jbig2Image::try_new()`,
+    `Jbig2Image::try_resize()`, `Page::parse_info_with_budget()`,
+    `Page::add_result_with_budget()`, `SymbolDict::try_new()` and
+    `PatternDict::try_from_collective()`
+
+### Changed
+- `Jbig2Error` is `#[non_exhaustive]`: a `match` on it outside this crate needs a wildcard arm
+- A bitmap of more than `u32::MAX` bytes is an `InvalidData` error in every decode function, including `decode()`, `decode_embedded()` and `decode_embedded_with_globals()`, instead of wrapping to a smaller buffer. `Jbig2Image::new()`, `Jbig2Image::resize()` and `PatternDict::from_collective()` panic in that case
+
+### Fixed
+- The row stride no longer overflows for widths above `u32::MAX - 7`
+- Text regions and symbol dictionaries borrow the symbol dictionaries they refer to instead of copying one per reference, so a segment that names the same dictionary many times no longer multiplies its memory
+- A symbol count summed over a segment's referred-to dictionaries that passes `u32::MAX` is an `InvalidData` error instead of an overflow
+
 ## [0.2.0] - 2026-03-20
 
 ### Added
