@@ -54,7 +54,7 @@ impl<'a> MmrCtx<'a> {
     }
 
     fn consumed_bytes(&self) -> usize {
-        (self.consumed_bits + 7) / 8
+        self.consumed_bits.div_ceil(8)
     }
 }
 

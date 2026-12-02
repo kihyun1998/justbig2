@@ -11,8 +11,8 @@ declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
   `Jbig2Error::InvalidData`, with or without a limit.
 - It also holds at most `isize::MAX` bytes, because `Vec` panics on a larger
   capacity. This bound only bites on 32-bit targets; it was watched failing
-  once on `i686-pc-windows-msvc` with a throwaway probe, and no CI job runs
-  tests on a 32-bit target.
+  once on `i686-pc-windows-msvc` with a throwaway probe. CI's `test_32bit`
+  job runs the library's tests on `i686-unknown-linux-gnu`.
 - The stride is `width / 8` rounded up without adding 7 first, so a width near
   `u32::MAX` has a stride and is not an overflow.
 - Symbol dictionary and pattern slots are capped at `isize::MAX` bytes the
@@ -22,7 +22,7 @@ declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
   `i686-pc-windows-msvc` (2026-12-02); the tests that hold it
   (`symbol_slots_past_isize_max_are_invalid_data`,
   `pattern_slots_past_isize_max_are_invalid_data`) compile only on 32-bit
-  targets, so no CI job runs them.
+  targets; CI's `test_32bit` job runs them.
 
 ## What the budget counts
 

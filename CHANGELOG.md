@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `PatternDict::try_from_collective()`
 
 ### Changed
+- MSRV is 1.78.0 instead of 1.56.0, on which this code did not build
 - `Jbig2Error` is `#[non_exhaustive]`: a `match` on it outside this crate needs a wildcard arm
 - `Jbig2Image::compose()` takes its offsets as `i64` instead of `i32`: a direct caller passing `i32` values converts them with `i64::from()`
 - A bitmap of more than `u32::MAX` bytes is an `InvalidData` error in every decode function, including `decode()`, `decode_embedded()` and `decode_embedded_with_globals()`, instead of wrapping to a smaller buffer. `Jbig2Image::new()`, `Jbig2Image::resize()` and `PatternDict::from_collective()` panic in that case

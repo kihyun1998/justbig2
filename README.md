@@ -155,7 +155,7 @@ let pixel = page.get_pixel(x, y);
 
 ## Minimum Supported Rust Version
 
-The MSRV is **1.56.0** (Rust edition 2021).
+The MSRV of the library is **1.78.0** (Rust edition 2021). Building the tests and benchmarks needs Rust 1.85 or newer, because the `clap_builder` 4.6.0 that criterion pulls in is an edition 2024 crate.
 
 ## `no_std` Usage
 

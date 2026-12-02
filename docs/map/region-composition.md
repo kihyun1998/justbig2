@@ -35,11 +35,3 @@ callers in `src/page.rs`, `src/text.rs` and `src/halftone.rs`; issue #6).
   width 16 gives `InvalidData("image size overflows u32")`, page width 8
   gives `LimitExceeded`. Without a limit, a page of width 8 or less would
   allocate about 2 GiB; that case was not run.
-
-## Toolchain
-
-- `Cargo.toml` declares `rust-version = "1.56.0"`, so `compose` reads its two
-  overlaps with a `match`, not `let ... else`, which Rust 1.56 rejects as
-  unstable. Measured with Rust 1.56 on a dependency-free copy in #6's check:
-  the `let ... else` form added two such errors to the one `src/decoder.rs`
-  already has.
