@@ -36,7 +36,10 @@ declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
   (measured in #2's review: remaining `None` after the panic, the limit kept
   when the budget was still copied). Held by
   `panicking_globals_leave_the_streaming_decoder_limited` and
-  `failed_globals_leave_the_streaming_decoder_limited`. `Budget` is not
+  `failed_globals_leave_the_streaming_decoder_limited`; the first panics
+  through the test-only `PANIC_ON_DISPATCH` hook in `decoder.rs`, because
+  any real panic in the parse is a bug whose fix would leave the test no
+  way in (#7: it used the short generic region panic). `Budget` is not
   `Copy` or `Clone`, so a copy cannot split it.
 - There is no setter: a limit set after `write()` cannot count what was
   already allocated (the maintainer's decision, #2).

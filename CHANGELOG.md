@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Text regions and symbol dictionaries borrow the symbol dictionaries they refer to instead of copying one per reference, so a segment that names the same dictionary many times no longer multiplies its memory
 - A symbol count summed over a segment's referred-to dictionaries that passes `u32::MAX` is an `InvalidData` error instead of an overflow
 - Symbol dictionary or pattern slots of more than `isize::MAX` bytes, which a 32-bit target can reach, are an `InvalidData` error in the decode functions, `SymbolDict::try_new()` and `PatternDict::try_from_collective()` instead of a "capacity overflow" panic
+- A generic region segment shorter than its fixed header and adaptive template bytes is an `InvalidData` error instead of a panic
 
 ## [0.2.0] - 2026-03-20
 

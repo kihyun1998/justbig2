@@ -1,7 +1,7 @@
 use core::mem::size_of;
 
 use crate::budget::Budget;
-use crate::decoder::Decoder;
+use crate::decoder::{Decoder, PANIC_ON_DISPATCH};
 use crate::error::Jbig2Error;
 use crate::halftone::PatternDict;
 use crate::header::MAGIC;
@@ -16,13 +16,13 @@ use crate::{
 const MIB: usize = 1 << 20;
 const UNKNOWN_HEIGHT: u32 = 0xFFFF_FFFF;
 
-fn segment(number: u32, seg_type: u8, referred: &[u8], data: &[u8]) -> Vec<u8> {
+pub(super) fn segment(number: u32, seg_type: u8, referred: &[u8], data: &[u8]) -> Vec<u8> {
     let mut buf = make_segment_header(number, seg_type, referred, 1, data.len() as u32);
     buf.extend_from_slice(data);
     buf
 }
 
-fn page_info(width: u32, height: u32, striping: u16) -> Vec<u8> {
+pub(super) fn page_info(width: u32, height: u32, striping: u16) -> Vec<u8> {
     let mut data = Vec::new();
     data.extend_from_slice(&width.to_be_bytes());
     data.extend_from_slice(&height.to_be_bytes());
@@ -32,7 +32,7 @@ fn page_info(width: u32, height: u32, striping: u16) -> Vec<u8> {
     segment(0, 48, &[], &data)
 }
 
-fn region_info(width: u32, height: u32, x: u32, y: u32) -> Vec<u8> {
+pub(super) fn region_info(width: u32, height: u32, x: u32, y: u32) -> Vec<u8> {
     let mut data = Vec::new();
     data.extend_from_slice(&width.to_be_bytes());
     data.extend_from_slice(&height.to_be_bytes());
@@ -80,11 +80,11 @@ fn symbol_dictionary(number: u32, n_new: u32) -> Vec<u8> {
     segment(number, 0, &[], &data)
 }
 
-fn end_of_page(number: u32) -> Vec<u8> {
+pub(super) fn end_of_page(number: u32) -> Vec<u8> {
     segment(number, 49, &[], &[])
 }
 
-fn embedded(segments: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn embedded(segments: &[Vec<u8>]) -> Vec<u8> {
     segments.concat()
 }
 
@@ -551,19 +551,14 @@ fn pattern_slots_past_isize_max_are_invalid_data() {
 
 #[test]
 fn panicking_globals_leave_the_streaming_decoder_limited() {
-    let mut generic_template_1_without_its_adaptive_pixels = region_info(16, 16, 0, 0);
-    generic_template_1_without_its_adaptive_pixels.push(0x02);
-    let globals = embedded(&[segment(
-        0,
-        38,
-        &[],
-        &generic_template_1_without_its_adaptive_pixels,
-    )]);
+    let globals = embedded(&[page_info(16, 16, 0)]);
     let mut decoder = Decoder::new_embedded_with_limit(MIB);
+    PANIC_ON_DISPATCH.with(|armed| armed.set(true));
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = decoder.set_globals(&globals);
     }))
     .is_err();
+    PANIC_ON_DISPATCH.with(|armed| armed.set(false));
     assert!(panicked);
     let huge = embedded(&[page_info(0x1_0000, 0x1_0000, 0), end_of_page(1)]);
     assert_eq!(decoder.write(&huge), Err(Jbig2Error::LimitExceeded));

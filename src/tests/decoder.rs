@@ -1,5 +1,8 @@
+use crate::decode_embedded;
 use crate::decoder::{Decoder, DecoderState};
+use crate::error::Jbig2Error;
 use crate::header::MAGIC;
+use crate::tests::budget::{embedded, end_of_page, page_info, region_info, segment};
 
 /// Build a minimal JBIG2 file: file header + page info + end of page + end of file.
 fn make_minimal_jbig2(width: u32, height: u32) -> Vec<u8> {
@@ -133,4 +136,45 @@ fn no_page_before_complete() {
 
     // No completed page yet
     assert!(dec.page_out().is_none());
+}
+
+fn generic_region_of(flags: u8, after_flags: &[u8]) -> Vec<u8> {
+    let mut data = region_info(16, 16, 0, 0);
+    data.push(flags);
+    data.extend_from_slice(after_flags);
+    embedded(&[
+        page_info(16, 16, 0),
+        segment(1, 38, &[], &data),
+        end_of_page(2),
+    ])
+}
+
+fn assert_generic_header_bound(flags: u8, adaptive_template_bytes: usize) {
+    let too_short = Err(Jbig2Error::InvalidData(
+        "generic region segment too short".into(),
+    ));
+    for present in 0..adaptive_template_bytes {
+        assert_eq!(
+            decode_embedded(&generic_region_of(flags, &vec![0; present])).map(|_| ()),
+            too_short,
+            "{} of {} adaptive template bytes",
+            present,
+            adaptive_template_bytes
+        );
+    }
+    let mut complete = vec![0; adaptive_template_bytes];
+    complete.extend_from_slice(&[0x00, 0x00]);
+    assert!(decode_embedded(&generic_region_of(flags, &complete)).is_ok());
+}
+
+#[test]
+fn generic_region_template_0_needs_eight_adaptive_template_bytes() {
+    assert_generic_header_bound(0x00, 8);
+}
+
+#[test]
+fn generic_region_templates_1_to_3_need_two_adaptive_template_bytes() {
+    for flags in [0x02, 0x04, 0x06] {
+        assert_generic_header_bound(flags, 2);
+    }
 }

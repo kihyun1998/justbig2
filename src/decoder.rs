@@ -14,6 +14,11 @@ use crate::page::{Page, PageState};
 use crate::segment::{RegionSegmentInfo, SegmentHeader, SegmentType};
 use crate::symbol_dict::{SymbolDict, SymbolDictParams};
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static PANIC_ON_DISPATCH: core::cell::Cell<bool> = core::cell::Cell::new(false);
+}
+
 /// Decoder state machine states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecoderState {
@@ -246,6 +251,9 @@ impl Decoder {
 
     /// Dispatch a single segment by index.
     fn dispatch_segment(&mut self, seg_idx: usize) -> Result<()> {
+        #[cfg(test)]
+        assert!(!PANIC_ON_DISPATCH.with(|armed| armed.get()));
+
         let seg_type = self.segments[seg_idx].header.seg_type;
         let page_assoc = self.segments[seg_idx].header.page_association;
 
@@ -314,11 +322,13 @@ impl Decoder {
         let seg_flags = data[17];
         let (mut params, gbat_size) = GenericRegionParams::parse(seg_flags);
 
-        if !params.mmr && data.len() >= 18 + gbat_size {
-            params.set_gbat(&data[18..18 + gbat_size]);
-        }
-
         let offset = 18 + gbat_size;
+        if data.len() < offset {
+            return Err(Jbig2Error::InvalidData(
+                "generic region segment too short".into(),
+            ));
+        }
+        params.set_gbat(&data[18..offset]);
         let region_data = &data[offset..];
 
         let mut image = Jbig2Image::try_new(rsi.width, rsi.height, &mut self.budget)?;
