@@ -5,6 +5,7 @@
 use crate::arith::ArithState;
 use crate::arith_iaid::ArithIaidCtx;
 use crate::arith_int::ArithIntCtx;
+use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::symbol_dict::SymbolDict;
@@ -136,6 +137,24 @@ pub fn decode_text_region(
     dicts: &[&SymbolDict],
     sbnumsyms: u32,
 ) -> Result<()> {
+    decode_text_region_with_budget(
+        params,
+        as_,
+        image,
+        dicts,
+        sbnumsyms,
+        &mut Budget::unlimited(),
+    )
+}
+
+pub(crate) fn decode_text_region_with_budget(
+    params: &TextRegionParams,
+    as_: &mut ArithState,
+    image: &mut Jbig2Image,
+    dicts: &[&SymbolDict],
+    sbnumsyms: u32,
+    budget: &mut Budget,
+) -> Result<()> {
     if params.sbhuff {
         return Err(Jbig2Error::UnsupportedFeature(
             "huffman text region decoding".into(),
@@ -161,7 +180,7 @@ pub fn decode_text_region(
         }
         n
     };
-    let mut iaid = ArithIaidCtx::new(sbsymcodelen)?;
+    let mut iaid = ArithIaidCtx::new_with_budget(sbsymcodelen, budget)?;
 
     let mut stript: i32 = 0;
     let mut firsts: i32 = 0;

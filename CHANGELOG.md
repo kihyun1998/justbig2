@@ -12,8 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `decode_with_limit()`, `decode_embedded_with_limit()` and
     `decode_embedded_with_globals_and_limit()` take a limit in bytes for one
     decode, counted across the page bitmap (striped growth included), every
-    generic and text region bitmap, symbol dictionary slots and the globals
-    stream. A request that would pass it fails before it allocates.
+    generic and text region bitmap, symbol dictionary slots, each text
+    region's symbol ID (IAID) context and the globals stream. A request that
+    would pass it fails before it allocates.
+  - `Decoder::new_with_limit()` and `Decoder::new_embedded_with_limit()`: a
+    streaming decoder with the same limit, over its whole life and every page
+  - `Decoder::parse_globals_with_limit()`: cached globals parsed under the limit
   - `Jbig2Error::LimitExceeded`
   - `budget::Budget`, and the budget-taking `Jbig2Image::try_new()`,
     `Jbig2Image::try_resize()`, `Page::parse_info_with_budget()`,
@@ -28,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The row stride no longer overflows for widths above `u32::MAX - 7`
 - Text regions and symbol dictionaries borrow the symbol dictionaries they refer to instead of copying one per reference, so a segment that names the same dictionary many times no longer multiplies its memory
 - A symbol count summed over a segment's referred-to dictionaries that passes `u32::MAX` is an `InvalidData` error instead of an overflow
+- Symbol dictionary or pattern slots of more than `isize::MAX` bytes, which a 32-bit target can reach, are an `InvalidData` error in the decode functions, `SymbolDict::try_new()` and `PatternDict::try_from_collective()` instead of a "capacity overflow" panic
 
 ## [0.2.0] - 2026-03-20
 

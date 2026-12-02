@@ -88,10 +88,11 @@ pub fn decode(data: &[u8]) -> Result<Vec<Page>> {
 }
 
 /// [`decode`], failing with [`Jbig2Error::LimitExceeded`] before the decode
-/// would allocate more than `limit` bytes in total for bitmaps and symbol
-/// dictionary slots.
+/// would allocate more than `limit` bytes in total for the page bitmap
+/// (striped growth included), every generic and text region bitmap, symbol
+/// dictionary slots and each text region's symbol ID (IAID) context.
 pub fn decode_with_limit(data: &[u8], limit: usize) -> Result<Vec<Page>> {
-    decode_all(with_budget(Decoder::new(), limit), None, data)
+    decode_all(Decoder::new_with_limit(limit), None, data)
 }
 
 /// Convenience: decode an embedded (headerless) JBIG2 stream.
@@ -101,7 +102,7 @@ pub fn decode_embedded(data: &[u8]) -> Result<Vec<Page>> {
 
 /// [`decode_embedded`] with the limit of [`decode_with_limit`].
 pub fn decode_embedded_with_limit(data: &[u8], limit: usize) -> Result<Vec<Page>> {
-    decode_all(with_budget(Decoder::new_embedded(), limit), None, data)
+    decode_all(Decoder::new_embedded_with_limit(limit), None, data)
 }
 
 /// Convenience: decode an embedded JBIG2 stream with global segment data.
@@ -124,16 +125,7 @@ pub fn decode_embedded_with_globals_and_limit(
     globals: &[u8],
     limit: usize,
 ) -> Result<Vec<Page>> {
-    decode_all(
-        with_budget(Decoder::new_embedded(), limit),
-        Some(globals),
-        data,
-    )
-}
-
-fn with_budget(mut decoder: Decoder, limit: usize) -> Decoder {
-    decoder.budget = budget::Budget::new(limit);
-    decoder
+    decode_all(Decoder::new_embedded_with_limit(limit), Some(globals), data)
 }
 
 fn decode_all(mut decoder: Decoder, globals: Option<&[u8]>, data: &[u8]) -> Result<Vec<Page>> {

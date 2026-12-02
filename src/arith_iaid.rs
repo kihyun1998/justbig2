@@ -6,6 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::arith::{ArithCx, ArithState};
+use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
 
 /// IAID (Index of A IDentifier) decoding context.
@@ -18,12 +19,17 @@ impl ArithIaidCtx {
     /// Create a new IAID context for the given symbol code length.
     /// `sbsymcodelen` must be <= 30.
     pub fn new(sbsymcodelen: u8) -> Result<Self> {
+        Self::new_with_budget(sbsymcodelen, &mut Budget::unlimited())
+    }
+
+    pub(crate) fn new_with_budget(sbsymcodelen: u8, budget: &mut Budget) -> Result<Self> {
         if sbsymcodelen > 30 {
             return Err(Jbig2Error::InvalidData(
                 "SBSYMCODELEN too large for IAID context".into(),
             ));
         }
         let size = 1usize << sbsymcodelen;
+        budget.charge(size * core::mem::size_of::<ArithCx>())?;
         Ok(ArithIaidCtx {
             sbsymcodelen,
             iaidx: vec![0u8; size],

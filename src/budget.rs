@@ -1,14 +1,15 @@
-//! Allocation budget for one decode.
+//! Allocation budget for one decoder.
 
 use crate::error::{Jbig2Error, Result};
 
-/// The bytes one decode may still allocate for bitmaps and symbol
-/// dictionary slots.
+/// The bytes that may still be allocated. A decoder holds one for its whole
+/// life and charges what [`decode_with_limit`](crate::decode_with_limit)
+/// lists; a budget-taking function charges what it allocates.
 ///
 /// Every charge is cumulative: memory freed during the decode is not given
 /// back. A charge that would pass the limit fails with
 /// [`Jbig2Error::LimitExceeded`] and leaves the budget unchanged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, PartialEq, Eq, Default)]
 pub struct Budget {
     remaining: Option<usize>,
 }
@@ -36,6 +37,15 @@ impl Budget {
             self.remaining = Some(remaining - bytes);
         }
         Ok(())
+    }
+
+    pub(crate) fn charge_slots<T>(&mut self, n: u32, overflow: &'static str) -> Result<()> {
+        let bytes = usize::try_from(n)
+            .ok()
+            .and_then(|n| n.checked_mul(core::mem::size_of::<T>()))
+            .filter(|&bytes| bytes <= isize::MAX as usize)
+            .ok_or_else(|| Jbig2Error::InvalidData(overflow.into()))?;
+        self.charge(bytes)
     }
 
     #[cfg(test)]

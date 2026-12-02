@@ -56,27 +56,33 @@ impl Default for Decoder {
 impl Decoder {
     /// Create a new decoder for a full JBIG2 file stream.
     pub fn new() -> Self {
-        let mut pages = Vec::with_capacity(4);
-        pages.push(Page::new());
-        Decoder {
-            state: DecoderState::FileHeader,
-            buf: Vec::new(),
-            segments: Vec::new(),
-            segment_index: 0,
-            pages,
-            current_page: 0,
-            file_header: None,
-            global_segments: Vec::new(),
-            budget: Budget::unlimited(),
-        }
+        Self::start(DecoderState::FileHeader, Budget::unlimited())
+    }
+
+    /// [`new`](Decoder::new), failing with [`Jbig2Error::LimitExceeded`]
+    /// before the decoder would allocate more than `limit` bytes in total,
+    /// counted as [`decode_with_limit`](crate::decode_with_limit) counts
+    /// them, over the decoder's whole life and every page it decodes.
+    pub fn new_with_limit(limit: usize) -> Self {
+        Self::start(DecoderState::FileHeader, Budget::new(limit))
     }
 
     /// Create a new decoder for an embedded (headerless) stream.
     pub fn new_embedded() -> Self {
+        Self::start(DecoderState::SequentialHeader, Budget::unlimited())
+    }
+
+    /// [`new_embedded`](Decoder::new_embedded) with the limit of
+    /// [`new_with_limit`](Decoder::new_with_limit).
+    pub fn new_embedded_with_limit(limit: usize) -> Self {
+        Self::start(DecoderState::SequentialHeader, Budget::new(limit))
+    }
+
+    fn start(state: DecoderState, budget: Budget) -> Self {
         let mut pages = Vec::with_capacity(4);
         pages.push(Page::new());
         Decoder {
-            state: DecoderState::SequentialHeader,
+            state,
             buf: Vec::new(),
             segments: Vec::new(),
             segment_index: 0,
@@ -84,7 +90,7 @@ impl Decoder {
             current_page: 0,
             file_header: None,
             global_segments: Vec::new(),
-            budget: Budget::unlimited(),
+            budget,
         }
     }
 
@@ -118,8 +124,8 @@ impl Decoder {
     /// decoder.write(stream_data)?;
     /// ```
     pub fn set_globals(&mut self, globals_data: &[u8]) -> Result<()> {
-        let mut tmp = Decoder::new_embedded();
-        tmp.budget = self.budget;
+        let budget = core::mem::replace(&mut self.budget, Budget::new(0));
+        let mut tmp = Decoder::start(DecoderState::SequentialHeader, budget);
         let written = tmp.write(globals_data);
         self.budget = tmp.budget;
         written?;
@@ -131,7 +137,8 @@ impl Decoder {
     ///
     /// Useful when the same globals are shared across many images —
     /// parse once with [`parse_globals()`](Decoder::parse_globals),
-    /// then reuse with each decoder.
+    /// then reuse with each decoder. The segments are not charged to this
+    /// decoder's limit.
     pub fn set_global_segments(&mut self, segments: Vec<StoredSegment>) {
         self.global_segments = segments;
     }
@@ -141,9 +148,23 @@ impl Decoder {
     /// Use with [`set_global_segments()`](Decoder::set_global_segments)
     /// to avoid re-parsing the same globals for every image.
     pub fn parse_globals(globals_data: &[u8]) -> Result<Vec<StoredSegment>> {
-        let mut tmp = Decoder::new_embedded();
-        tmp.write(globals_data)?;
-        Ok(tmp.segments)
+        Decoder::new_embedded().into_segments(globals_data)
+    }
+
+    /// [`parse_globals`](Decoder::parse_globals), failing with
+    /// [`Jbig2Error::LimitExceeded`] before the parse would allocate more
+    /// than `limit` bytes, counted as
+    /// [`new_with_limit`](Decoder::new_with_limit) counts them.
+    pub fn parse_globals_with_limit(
+        globals_data: &[u8],
+        limit: usize,
+    ) -> Result<Vec<StoredSegment>> {
+        Decoder::new_embedded_with_limit(limit).into_segments(globals_data)
+    }
+
+    fn into_segments(mut self, globals_data: &[u8]) -> Result<Vec<StoredSegment>> {
+        self.write(globals_data)?;
+        Ok(self.segments)
     }
 
     /// Internal: process buffered data through the state machine.
@@ -362,8 +383,13 @@ impl Decoder {
 
             if !params.sbhuff && sbnumsyms > 0 {
                 let mut as_ = ArithState::new(region_data)?;
-                crate::text::decode_text_region(
-                    &params, &mut as_, &mut image, &dict_refs, sbnumsyms,
+                crate::text::decode_text_region_with_budget(
+                    &params,
+                    &mut as_,
+                    &mut image,
+                    &dict_refs,
+                    sbnumsyms,
+                    &mut self.budget,
                 )?;
             }
 

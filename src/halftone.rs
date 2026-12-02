@@ -80,14 +80,12 @@ impl PatternDict {
         n_patterns: u32,
         budget: &mut Budget,
     ) -> Result<Self> {
-        let overflow = || Jbig2Error::InvalidData("pattern dictionary size overflows".into());
-        n_patterns.checked_mul(hpw).ok_or_else(overflow)?;
-        let n = usize::try_from(n_patterns).map_err(|_| overflow())?;
-        let slot_bytes = n
-            .checked_mul(core::mem::size_of::<Jbig2Image>())
-            .ok_or_else(overflow)?;
-        budget.charge(slot_bytes)?;
-        let mut patterns = Vec::with_capacity(n);
+        let overflow = "pattern dictionary size overflows";
+        n_patterns
+            .checked_mul(hpw)
+            .ok_or_else(|| Jbig2Error::InvalidData(overflow.into()))?;
+        budget.charge_slots::<Jbig2Image>(n_patterns, overflow)?;
+        let mut patterns = Vec::with_capacity(n_patterns as usize);
         for i in 0..n_patterns {
             let mut pat = Jbig2Image::try_new(hpw, hph, budget)?;
             for y in 0..hph {

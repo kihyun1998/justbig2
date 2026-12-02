@@ -1,6 +1,7 @@
 use core::mem::size_of;
 
 use crate::budget::Budget;
+use crate::decoder::Decoder;
 use crate::error::Jbig2Error;
 use crate::halftone::PatternDict;
 use crate::header::MAGIC;
@@ -55,12 +56,16 @@ fn text_region(number: u32, width: u32, height: u32) -> Vec<u8> {
 }
 
 fn text_region_at(number: u32, width: u32, height: u32, y: u32) -> Vec<u8> {
+    segment(number, 6, &[], &text_region_data(width, height, y))
+}
+
+fn text_region_data(width: u32, height: u32, y: u32) -> Vec<u8> {
     let mut data = region_info(width, height, 0, y);
     let arithmetic_no_refinement = 0u16;
     let instances = 0u32;
     data.extend_from_slice(&arithmetic_no_refinement.to_be_bytes());
     data.extend_from_slice(&instances.to_be_bytes());
-    segment(number, 6, &[], &data)
+    data
 }
 
 fn symbol_dictionary(number: u32, n_new: u32) -> Vec<u8> {
@@ -427,9 +432,7 @@ fn referring_segment(number: u32, seg_type: u8, refers_to: u8, times: u32, data:
 
 #[test]
 fn symbol_count_summed_over_text_region_references_overflowing_u32_is_invalid_data() {
-    let mut text = region_info(16, 16, 0, 0);
-    text.extend_from_slice(&0u16.to_be_bytes());
-    text.extend_from_slice(&0u32.to_be_bytes());
+    let text = text_region_data(16, 16, 0);
     let stream = embedded(&[
         symbol_dictionary(0, 1 << 16),
         page_info(16, 16, 0),
@@ -457,4 +460,111 @@ fn symbol_count_summed_over_dictionary_references_overflowing_u32_is_invalid_dat
         decode_embedded(&stream),
         Err(Jbig2Error::InvalidData(_))
     ));
+}
+
+#[test]
+fn iaid_context_of_a_text_region_counts_against_the_limit() {
+    let mut text = text_region_data(16, 16, 0);
+    text.extend_from_slice(&[0x00, 0x00]);
+    let stream = embedded(&[
+        symbol_dictionary(0, 16),
+        page_info(16, 16, 0),
+        referring_segment(2, 6, 0, 64, &text),
+        end_of_page(3),
+    ]);
+    let page_bytes = 2 * 16;
+    let region_bytes = 2 * 16;
+    let iaid_bytes = 1024;
+    let exact = slot_bytes(16) + page_bytes + region_bytes + iaid_bytes;
+    assert!(decode_embedded_with_limit(&stream, exact).is_ok());
+    assert_eq!(
+        decode_embedded_with_limit(&stream, exact - 1).err(),
+        Some(Jbig2Error::LimitExceeded)
+    );
+}
+
+#[test]
+fn streaming_decoder_with_a_limit_rejects_a_huge_page() {
+    let stream = embedded(&[page_info(0x1_0000, 0x1_0000, 0), end_of_page(1)]);
+    let mut decoder = Decoder::new_embedded_with_limit(MIB);
+    assert_eq!(decoder.write(&stream), Err(Jbig2Error::LimitExceeded));
+    assert!(decoder.page().is_none());
+
+    let mut fits = Decoder::new_embedded_with_limit(MIB);
+    fits.write(&embedded(&[page_info(64, 64, 0), end_of_page(1)]))
+        .unwrap();
+    assert!(fits.page().is_some());
+
+    let mut file_decoder = Decoder::new_with_limit(MIB);
+    assert_eq!(
+        file_decoder.write(&file(&[page_info(0x1_0000, 0x1_0000, 0), end_of_page(1)])),
+        Err(Jbig2Error::LimitExceeded)
+    );
+}
+
+#[test]
+fn parsing_globals_with_a_limit_rejects_a_dictionary_over_it() {
+    let globals = embedded(&[symbol_dictionary(0, 1000)]);
+    let cached = Decoder::parse_globals_with_limit(&globals, slot_bytes(1000)).unwrap();
+    assert_eq!(cached.len(), 1);
+    assert_eq!(
+        Decoder::parse_globals_with_limit(&globals, slot_bytes(1000) - 1).err(),
+        Some(Jbig2Error::LimitExceeded)
+    );
+}
+
+#[test]
+fn failed_globals_leave_the_streaming_decoder_limited() {
+    let intermediate_generic_region = 36;
+    let globals = embedded(&[segment(0, intermediate_generic_region, &[], &[])]);
+    let mut decoder = Decoder::new_embedded_with_limit(MIB);
+    assert!(matches!(
+        decoder.set_globals(&globals),
+        Err(Jbig2Error::UnsupportedFeature(_))
+    ));
+    let huge = embedded(&[page_info(0x1_0000, 0x1_0000, 0), end_of_page(1)]);
+    assert_eq!(decoder.write(&huge), Err(Jbig2Error::LimitExceeded));
+}
+
+#[cfg(target_pointer_width = "32")]
+#[test]
+fn symbol_slots_past_isize_max_are_invalid_data() {
+    let stream = embedded(&[
+        symbol_dictionary(0, 100_000_000),
+        page_info(16, 16, 0),
+        end_of_page(2),
+    ]);
+    assert!(matches!(
+        decode_embedded(&stream),
+        Err(Jbig2Error::InvalidData(_))
+    ));
+}
+
+#[cfg(target_pointer_width = "32")]
+#[test]
+fn pattern_slots_past_isize_max_are_invalid_data() {
+    let collective = Jbig2Image::new(8, 8);
+    let result =
+        PatternDict::try_from_collective(&collective, 1, 0, 100_000_000, &mut Budget::unlimited());
+    assert!(matches!(result, Err(Jbig2Error::InvalidData(_))));
+}
+
+#[test]
+fn panicking_globals_leave_the_streaming_decoder_limited() {
+    let mut generic_template_1_without_its_adaptive_pixels = region_info(16, 16, 0, 0);
+    generic_template_1_without_its_adaptive_pixels.push(0x02);
+    let globals = embedded(&[segment(
+        0,
+        38,
+        &[],
+        &generic_template_1_without_its_adaptive_pixels,
+    )]);
+    let mut decoder = Decoder::new_embedded_with_limit(MIB);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = decoder.set_globals(&globals);
+    }))
+    .is_err();
+    assert!(panicked);
+    let huge = embedded(&[page_info(0x1_0000, 0x1_0000, 0), end_of_page(1)]);
+    assert_eq!(decoder.write(&huge), Err(Jbig2Error::LimitExceeded));
 }

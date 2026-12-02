@@ -1,7 +1,7 @@
 # Allocation budget
 
 How the decoder sizes and counts what it allocates from sizes the stream
-declares (`src/budget.rs`, `src/image.rs`, issue #1).
+declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
 
 ## Sizes
 
@@ -15,20 +15,72 @@ declares (`src/budget.rs`, `src/image.rs`, issue #1).
   tests on a 32-bit target.
 - The stride is `width / 8` rounded up without adding 7 first, so a width near
   `u32::MAX` has a stride and is not an overflow.
+- Symbol dictionary and pattern slots are capped at `isize::MAX` bytes the
+  same way (`Budget::charge_slots`). On a 32-bit target 100,000,000 slots of
+  24 bytes pass `checked_mul` and still exceed it; without the cap that
+  panicked with "capacity overflow". Watched failing on
+  `i686-pc-windows-msvc` (2026-12-02); the tests that hold it
+  (`symbol_slots_past_isize_max_are_invalid_data`,
+  `pattern_slots_past_isize_max_are_invalid_data`) compile only on 32-bit
+  targets, so no CI job runs them.
 
 ## What the budget counts
 
-- One `Budget` per decode, shared by the globals stream and the page stream
-  (`Decoder::set_globals` hands it to the globals decoder and takes it back).
+- One `Budget` per decoder, made with it (`Decoder::new_with_limit`,
+  `new_embedded_with_limit`) and kept for its whole life, across pages. It is
+  shared by the globals stream and the page stream: `Decoder::set_globals`
+  moves it to the globals decoder and back, on the error path too, and
+  leaves a zero budget in the decoder meanwhile. A panic inside the globals
+  parse skips the move back; with `Budget::default()` (no limit) as the
+  placeholder, a caller that caught the panic went on decoding unlimited
+  (measured in #2's review: remaining `None` after the panic, the limit kept
+  when the budget was still copied). Held by
+  `panicking_globals_leave_the_streaming_decoder_limited` and
+  `failed_globals_leave_the_streaming_decoder_limited`. `Budget` is not
+  `Copy` or `Clone`, so a copy cannot split it.
+- There is no setter: a limit set after `write()` cannot count what was
+  already allocated (the maintainer's decision, #2).
+- Cached globals are limited once, by `Decoder::parse_globals_with_limit`.
+  `set_global_segments` charges nothing to the decoder it sets them on.
 - The count is cumulative: bytes freed during the decode (a region bitmap
-  after it is composed) are not given back. The limit bounds what one decode
+  after it is composed) are not given back. The limit bounds what one decoder
   can make the allocator hand out, not what is alive at once.
 - Counted: the page bitmap, the bytes a striped page's growth adds, every
   generic and text region bitmap, symbol dictionary slots
-  (`n * size_of::<Option<Jbig2Image>>()`), and, at module level, pattern slots
-  and pattern bitmaps. Not counted: the
-  `page_out` clone of a finished page, and the allocations the issue left out
-  (IAID contexts, the referred-to list, segment data, the MMR line buffer).
+  (`n * size_of::<Option<Jbig2Image>>()`), each text region's IAID context
+  (`1 << SBSYMCODELEN` bytes), and, at module level, pattern slots and
+  pattern bitmaps. Not counted: the `page_out` clone of a finished page, and
+  the allocations #1 left out (the referred-to list, segment data, the MMR
+  line buffer).
+- The README, the `decode_with_limit` doc comment and the 0.3.0 CHANGELOG
+  entry list these counted items; the README and the CHANGELOG add the
+  globals stream, which only the functions that take globals read. The
+  `Budget` and `Decoder::new_with_limit` doc comments point at
+  `decode_with_limit` instead of listing them. A change to the list changes
+  those three and this note.
+
+## IAID context
+
+#1 left the IAID context out on the ground that SBSYMCODELEN is capped at 30.
+The cap holds, but SBSYMCODELEN comes from the symbol count summed over a text
+region's references, and repeated references to one dictionary raise that
+sum. An 18,541-byte stream (a dictionary of 2^16 symbols, then a text region
+whose referred-to list names it 2^14 times, zero instances) decoded `Ok` under
+a 16 MiB limit with one 1,073,741,824-byte allocation (lens, in a copy,
+2026-12-02). With the charge in place the same stream fails with
+`LimitExceeded` under 16 MiB and decodes under a limit that includes exactly
+2^30 bytes for the context (re-run 2026-12-02). Held by
+`iaid_context_of_a_text_region_counts_against_the_limit`.
+
+## Names
+
+The maintainer's decision (#2): a budget-taking item is named `try_*` where it
+is the fallible twin of an infallible function (`Jbig2Image::try_new`,
+`try_resize`, `SymbolDict::try_new`, `PatternDict::try_from_collective`), and
+`*_with_budget` where it is the budget-taking twin of one that already returns
+`Result` (`Page::parse_info_with_budget`, `add_result_with_budget`). A public
+entry point that takes a `usize` says `limit` (`decode_with_limit`,
+`Decoder::new_with_limit`, `parse_globals_with_limit`).
 
 ## Striped growth
 

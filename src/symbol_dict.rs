@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::budget::Budget;
-use crate::error::{Jbig2Error, Result};
+use crate::error::Result;
 use crate::image::Jbig2Image;
 
 /// A symbol dictionary — an array of glyph images.
@@ -27,11 +27,7 @@ impl SymbolDict {
     /// Create a new empty symbol dictionary with `n` slots, charging the
     /// slots' bytes to `budget` before allocating.
     pub fn try_new(n: u32, budget: &mut Budget) -> Result<Self> {
-        let bytes = usize::try_from(n)
-            .ok()
-            .and_then(|n| n.checked_mul(core::mem::size_of::<Option<Jbig2Image>>()))
-            .ok_or_else(|| Jbig2Error::InvalidData("symbol dictionary size overflows".into()))?;
-        budget.charge(bytes)?;
+        budget.charge_slots::<Option<Jbig2Image>>(n, "symbol dictionary size overflows")?;
         Ok(Self::new(n))
     }
 

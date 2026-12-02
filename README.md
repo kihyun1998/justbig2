@@ -61,6 +61,12 @@ let cached = justbig2::Decoder::parse_globals(&globals)?;
 let mut decoder = justbig2::Decoder::new_embedded();
 decoder.set_global_segments(cached);
 decoder.write(&stream)?;
+
+// The same, for untrusted input (see below)
+let cached = justbig2::Decoder::parse_globals_with_limit(&globals, LIMIT)?;
+let mut decoder = justbig2::Decoder::new_embedded_with_limit(LIMIT);
+decoder.set_global_segments(cached);
+decoder.write(&stream)?;
 ```
 
 ### Untrusted input
@@ -68,8 +74,10 @@ decoder.write(&stream)?;
 The input declares the sizes the decoder allocates, so a stream of a few
 hundred bytes can ask for gigabytes. The `*_with_limit` functions take a limit
 in bytes for one decode and fail with `Jbig2Error::LimitExceeded` before an
-allocation would pass it. The limit counts the page bitmap, every region
-bitmap, symbol dictionary slots and, with globals, the globals stream too.
+allocation would pass it. The limit counts the page bitmap (striped growth
+included), every generic and text region bitmap, symbol dictionary slots,
+each text region's symbol ID (IAID) context and, with globals, the globals
+stream too.
 
 ```rust
 const LIMIT: usize = 256 * 1024 * 1024;
@@ -78,6 +86,13 @@ let pages = justbig2::decode_with_limit(&data, LIMIT)?;
 let pages = justbig2::decode_embedded_with_limit(&stream, LIMIT)?;
 let pages = justbig2::decode_embedded_with_globals_and_limit(&stream, &globals, LIMIT)?;
 ```
+
+A streaming decoder takes the limit when it is made, with
+`Decoder::new_with_limit()` or `Decoder::new_embedded_with_limit()`, and the
+limit covers the decoder's whole life: every `write()`, across pages. Cached
+globals are limited once, when `Decoder::parse_globals_with_limit()` parses
+them; segments set with `set_global_segments()` are not charged to the decoder
+they are set on.
 
 The functions without a limit still reject a bitmap of more than `u32::MAX`
 bytes as `Jbig2Error::InvalidData`.
@@ -88,6 +103,7 @@ bytes as `Jbig2Error::InvalidData`.
 use justbig2::Decoder;
 
 let mut decoder = Decoder::new();
+// For untrusted input: Decoder::new_with_limit(LIMIT), see above
 
 // Feed data in chunks
 decoder.write(&chunk1)?;
