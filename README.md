@@ -19,7 +19,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-justbig2 = "0.1"
+justbig2 = "0.3"
 ```
 
 Decode a JBIG2 file:
@@ -147,7 +147,7 @@ Disable the default `std` feature:
 
 ```toml
 [dependencies]
-justbig2 = { version = "0.1", default-features = false }
+justbig2 = { version = "0.3", default-features = false }
 ```
 
 The library uses `alloc` for `Vec` and `String`. The `std::error::Error` impl is only available with the `std` feature.

@@ -56,7 +56,7 @@ impl PatternDictParams {
 impl PatternDict {
     /// Extract individual patterns from a collective bitmap.
     /// The collective bitmap has all patterns laid out horizontally:
-    /// pattern[i] occupies columns [i*hpw, (i+1)*hpw).
+    /// `pattern[i]` occupies columns `[i*hpw, (i+1)*hpw)`.
     ///
     /// # Panics
     ///
