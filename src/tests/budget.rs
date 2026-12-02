@@ -42,8 +42,8 @@ pub(super) fn region_info(width: u32, height: u32, x: u32, y: u32) -> Vec<u8> {
     data
 }
 
-fn generic_region(number: u32, width: u32, height: u32, y: u32) -> Vec<u8> {
-    let mut data = region_info(width, height, 0, y);
+pub(super) fn generic_region(number: u32, width: u32, height: u32, x: u32, y: u32) -> Vec<u8> {
+    let mut data = region_info(width, height, x, y);
     let arithmetic_template_0 = 0x00;
     data.push(arithmetic_template_0);
     data.extend_from_slice(&[3, 0xFF, 0xFD, 0xFF, 2, 0xFE, 0xFE, 0xFE]);
@@ -264,7 +264,7 @@ fn huge_page_exceeds_the_limit() {
 fn huge_generic_region_exceeds_the_limit() {
     let stream = embedded(&[
         page_info(16, 16, 0),
-        generic_region(1, 1024, 1024, 0),
+        generic_region(1, 1024, 1024, 0, 0),
         end_of_page(2),
     ]);
     assert_eq!(
@@ -379,7 +379,7 @@ fn page_size_overflow_is_an_error_without_a_limit() {
 fn region_size_overflow_is_an_error_without_a_limit() {
     let generic = embedded(&[
         page_info(16, 16, 0),
-        generic_region(1, u32::MAX, 8, 0),
+        generic_region(1, u32::MAX, 8, 0, 0),
         end_of_page(2),
     ]);
     assert!(matches!(

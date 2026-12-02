@@ -206,7 +206,7 @@ pub fn decode_halftone_region(
 
             // Composite pattern onto output
             if let Some(pat) = pdict.patterns.get(gv as usize) {
-                image.compose(pat, x as i32, y as i32, params.hcombop)?;
+                image.compose(pat, x, y, params.hcombop)?;
             }
         }
     }

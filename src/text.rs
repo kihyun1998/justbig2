@@ -249,7 +249,7 @@ pub(crate) fn decode_text_region_with_budget(
             // 6.4.11 (8): Compute final (x, y)
             if let Some(ref g) = ib {
                 let (x, y) = compute_placement(params, s, t, g.width, g.height);
-                image.compose(g, x, y, params.sbcombop)?;
+                image.compose(g, i64::from(x), i64::from(y), params.sbcombop)?;
             }
 
             // 6.4.11 (10): Post-placement S adjustment

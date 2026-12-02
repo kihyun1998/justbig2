@@ -1,4 +1,6 @@
+use crate::decode_embedded;
 use crate::page::{Page, PageState};
+use crate::tests::budget::{embedded, end_of_page, generic_region, page_info};
 
 /// Build minimal page info segment data (19 bytes).
 fn make_page_info(width: u32, height: u32, striped: bool, stripe_size: u16) -> Vec<u8> {
@@ -102,4 +104,43 @@ fn page_end_row() {
     assert_eq!(page.end_row, 4);
     page.set_end_row(8);
     assert_eq!(page.end_row, 8);
+}
+
+fn page_pixels(page: &crate::Page) -> Vec<u8> {
+    (0..page.height)
+        .flat_map(|y| (0..page.width).map(move |x| page.get_pixel(x, y)))
+        .collect()
+}
+
+fn decode_page_with_region_at(x: u32, y: u32) -> Vec<u8> {
+    let stream = embedded(&[
+        page_info(16, 16, 0),
+        generic_region(1, 16, 16, x, y),
+        end_of_page(2),
+    ]);
+    let pages = decode_embedded(&stream).unwrap();
+    page_pixels(&pages[0])
+}
+
+#[test]
+fn region_at_the_origin_marks_the_page() {
+    assert!(decode_page_with_region_at(0, 0).contains(&1));
+}
+
+#[test]
+fn region_beyond_i32_max_leaves_the_page_untouched() {
+    let blank = vec![0u8; 16 * 16];
+    for (x, y) in [
+        (0x8000_0000, 0),
+        (0x8000_0001, 0),
+        (u32::MAX, 0),
+        (0, 0x8000_0000),
+        (0, u32::MAX),
+    ] {
+        assert_eq!(
+            decode_page_with_region_at(x, y),
+            blank,
+            "region at ({x:#x}, {y:#x})"
+        );
+    }
 }

@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `Jbig2Error` is `#[non_exhaustive]`: a `match` on it outside this crate needs a wildcard arm
+- `Jbig2Image::compose()` takes its offsets as `i64` instead of `i32`: a direct caller passing `i32` values converts them with `i64::from()`
 - A bitmap of more than `u32::MAX` bytes is an `InvalidData` error in every decode function, including `decode()`, `decode_embedded()` and `decode_embedded_with_globals()`, instead of wrapping to a smaller buffer. `Jbig2Image::new()`, `Jbig2Image::resize()` and `PatternDict::from_collective()` panic in that case
 
 ### Fixed
@@ -34,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A symbol count summed over a segment's referred-to dictionaries that passes `u32::MAX` is an `InvalidData` error instead of an overflow
 - Symbol dictionary or pattern slots of more than `isize::MAX` bytes, which a 32-bit target can reach, are an `InvalidData` error in the decode functions, `SymbolDict::try_new()` and `PatternDict::try_from_collective()` instead of a "capacity overflow" panic
 - A generic region segment shorter than its fixed header and adaptive template bytes is an `InvalidData` error instead of a panic
+- A region whose x or y is above `i32::MAX` is clipped away instead of being drawn at the wrong place on a page of known height, and a region at x or y `0x8000_0000` no longer panics in a debug build; a striped page of unknown height still grows to hold the region. `Jbig2Image::compose()` no longer panics at any offset
+- A halftone pattern whose grid position is beyond the `i32` range is clipped instead of wrapping to another place
 
 ## [0.2.0] - 2026-03-20
 

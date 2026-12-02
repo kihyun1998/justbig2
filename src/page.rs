@@ -147,7 +147,7 @@ impl Page {
             }
         }
 
-        image.compose(src, x as i32, y as i32, op)
+        image.compose(src, i64::from(x), i64::from(y), op)
     }
 
     /// Mark page as complete.

@@ -125,18 +125,19 @@ impl Jbig2Image {
         Ok(())
     }
 
-    pub fn compose(&mut self, src: &Jbig2Image, dx: i32, dy: i32, op: ComposeOp) -> Result<()> {
-        let src_x_start = if dx < 0 { (-dx) as u32 } else { 0 };
-        let src_y_start = if dy < 0 { (-dy) as u32 } else { 0 };
-        let dst_x_start = dx.max(0) as u32;
-        let dst_y_start = dy.max(0) as u32;
-
-        let copy_w = src.width.saturating_sub(src_x_start).min(self.width.saturating_sub(dst_x_start));
-        let copy_h = src.height.saturating_sub(src_y_start).min(self.height.saturating_sub(dst_y_start));
-
-        if copy_w == 0 || copy_h == 0 {
-            return Ok(());
-        }
+    /// Combine `src` onto this image with its top-left pixel at (`dx`, `dy`),
+    /// using `op`.
+    ///
+    /// The part of `src` that falls outside this image is clipped; a `src`
+    /// entirely outside it leaves the image unchanged.
+    pub fn compose(&mut self, src: &Jbig2Image, dx: i64, dy: i64, op: ComposeOp) -> Result<()> {
+        let columns = overlap(dx, src.width, self.width);
+        let rows = overlap(dy, src.height, self.height);
+        let ((src_x_start, dst_x_start, copy_w), (src_y_start, dst_y_start, copy_h)) =
+            match (columns, rows) {
+                (Some(columns), Some(rows)) => (columns, rows),
+                _ => return Ok(()),
+            };
 
         for row in 0..copy_h {
             for col in 0..copy_w {
@@ -156,6 +157,21 @@ impl Jbig2Image {
         }
         Ok(())
     }
+}
+
+fn overlap(offset: i64, src_len: u32, dst_len: u32) -> Option<(u32, u32, u32)> {
+    let start = offset.max(0);
+    let end = offset
+        .saturating_add(i64::from(src_len))
+        .min(i64::from(dst_len));
+    if start >= end {
+        return None;
+    }
+    Some((
+        u32::try_from(start - offset).ok()?,
+        u32::try_from(start).ok()?,
+        u32::try_from(end - start).ok()?,
+    ))
 }
 
 fn layout(width: u32, height: u32) -> Result<(u32, usize)> {

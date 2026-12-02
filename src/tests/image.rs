@@ -176,3 +176,63 @@ fn compose_no_overlap() {
     dst.compose(&src, -10, -10, ComposeOp::Or).unwrap();
     assert!(dst.data.iter().all(|&b| b == 0));
 }
+
+fn black(width: u32, height: u32) -> Jbig2Image {
+    let mut img = Jbig2Image::new(width, height);
+    img.clear(1);
+    img
+}
+
+fn black_pixels(img: &Jbig2Image) -> Vec<(u32, u32)> {
+    (0..img.height)
+        .flat_map(|y| (0..img.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| img.get_pixel(x, y) == 1)
+        .collect()
+}
+
+#[test]
+fn compose_at_extreme_offsets_leaves_dst_untouched() {
+    let src = black(4, 4);
+    let offsets = [
+        i64::MIN,
+        i64::from(i32::MIN),
+        -4,
+        4,
+        i64::from(i32::MAX) + 1,
+        i64::from(u32::MAX),
+        i64::MAX,
+    ];
+    for &dx in &offsets {
+        for &dy in &[0, dx] {
+            let mut dst = Jbig2Image::new(4, 4);
+            dst.compose(&src, dx, dy, ComposeOp::Or).unwrap();
+            assert_eq!(black_pixels(&dst), [], "offset ({dx}, {dy})");
+            let mut dst = Jbig2Image::new(4, 4);
+            dst.compose(&src, dy, dx, ComposeOp::Or).unwrap();
+            assert_eq!(black_pixels(&dst), [], "offset ({dy}, {dx})");
+        }
+    }
+}
+
+#[test]
+fn compose_overlapping_one_pixel_at_each_corner() {
+    let src = black(4, 4);
+    for (dx, dy, pixel) in [
+        (-3, -3, (0, 0)),
+        (3, -3, (3, 0)),
+        (-3, 3, (0, 3)),
+        (3, 3, (3, 3)),
+    ] {
+        let mut dst = Jbig2Image::new(4, 4);
+        dst.compose(&src, dx, dy, ComposeOp::Or).unwrap();
+        assert_eq!(black_pixels(&dst), [pixel], "offset ({dx}, {dy})");
+    }
+}
+
+#[test]
+fn compose_src_larger_than_dst_covers_dst() {
+    let src = black(8, 8);
+    let mut dst = Jbig2Image::new(4, 4);
+    dst.compose(&src, -2, -2, ComposeOp::Or).unwrap();
+    assert_eq!(black_pixels(&dst).len(), 16);
+}
