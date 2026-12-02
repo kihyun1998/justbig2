@@ -315,7 +315,9 @@ impl Decoder {
     fn decode_immediate_generic(&mut self, seg_idx: usize) -> Result<()> {
         let data = &self.segments[seg_idx].data;
         if data.len() < 18 {
-            return Err(Jbig2Error::InvalidData("generic region segment too short".into()));
+            return Err(Jbig2Error::InvalidData(
+                "generic region segment too short".into(),
+            ));
         }
 
         let rsi = RegionSegmentInfo::parse(&data[..17])?;
@@ -375,7 +377,9 @@ impl Decoder {
     fn decode_immediate_text(&mut self, seg_idx: usize) -> Result<()> {
         let data = &self.segments[seg_idx].data;
         if data.len() < 17 {
-            return Err(Jbig2Error::InvalidData("text region segment too short".into()));
+            return Err(Jbig2Error::InvalidData(
+                "text region segment too short".into(),
+            ));
         }
 
         let rsi = RegionSegmentInfo::parse(&data[..17])?;

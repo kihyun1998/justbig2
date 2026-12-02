@@ -1,12 +1,16 @@
-use crate::{decode, decode_embedded, Decoder, Page};
 use crate::header::MAGIC;
+use crate::{decode, decode_embedded, Decoder, Page};
 
 #[test]
 fn basic_decode_flow() {
     let data = include_bytes!("../../tests/fixtures/annex-h.jbig2");
     let pages = decode(data).unwrap();
 
-    assert!(pages.len() >= 1, "should have at least 1 page, got {}", pages.len());
+    assert!(
+        pages.len() >= 1,
+        "should have at least 1 page, got {}",
+        pages.len()
+    );
     let page = &pages[0];
     assert_eq!(page.width, 64);
     assert_eq!(page.height, 56);
@@ -32,8 +36,8 @@ fn api_embedded_flow() {
     buf.push(0x00);
     buf.push(1);
     buf.extend_from_slice(&19u32.to_be_bytes());
-    buf.extend_from_slice(&4u32.to_be_bytes());  // width
-    buf.extend_from_slice(&4u32.to_be_bytes());  // height
+    buf.extend_from_slice(&4u32.to_be_bytes()); // width
+    buf.extend_from_slice(&4u32.to_be_bytes()); // height
     buf.extend_from_slice(&0u32.to_be_bytes());
     buf.extend_from_slice(&0u32.to_be_bytes());
     buf.push(0);

@@ -187,11 +187,7 @@ fn set_bits(line: &mut [u8], x0: u32, x1: u32) {
 
 // --- 2D line decoder ---
 
-fn decode_mmr_line(
-    mmr: &mut MmrCtx,
-    ref_line: Option<&[u8]>,
-    dst: &mut [u8],
-) -> Result<bool> {
+fn decode_mmr_line(mmr: &mut MmrCtx, ref_line: Option<&[u8]>, dst: &mut [u8]) -> Result<bool> {
     let width = mmr.width;
     let mut a0: u32 = MINUS1;
     let mut c: u8 = 0; // 0=white, 1=black
@@ -346,10 +342,7 @@ fn decode_mmr_line(
 // --- Public API ---
 
 /// Decode a generic region using MMR compression.
-pub fn decode_generic_mmr(
-    data: &[u8],
-    image: &mut Jbig2Image,
-) -> Result<usize> {
+pub fn decode_generic_mmr(data: &[u8], image: &mut Jbig2Image) -> Result<usize> {
     let mut mmr = MmrCtx::new(image.width, data);
     let stride = image.stride as usize;
 
@@ -391,10 +384,7 @@ pub fn decode_generic_mmr(
 }
 
 /// Decode halftone region using MMR (returns consumed bytes).
-pub fn decode_halftone_mmr(
-    data: &[u8],
-    image: &mut Jbig2Image,
-) -> Result<usize> {
+pub fn decode_halftone_mmr(data: &[u8], image: &mut Jbig2Image) -> Result<usize> {
     decode_generic_mmr(data, image)
 }
 
@@ -405,7 +395,10 @@ pub fn decode_halftone_mmr(
 
 macro_rules! mn {
     ($v:expr, $n:expr) => {
-        MmrNode { val: $v, n_bits: $n }
+        MmrNode {
+            val: $v,
+            n_bits: $n,
+        }
     };
 }
 

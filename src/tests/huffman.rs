@@ -5,7 +5,7 @@ use crate::huffman::*;
 #[test]
 fn build_standard_table_a() {
     let table = build_standard_table(0).unwrap(); // Table A
-    // Table A: preflen 1,2,3 + low(0) + high(3) → log_table_size should be reasonable
+                                                  // Table A: preflen 1,2,3 + low(0) + high(3) → log_table_size should be reasonable
     assert!(table.log_table_size > 0);
 }
 
@@ -20,7 +20,11 @@ fn build_with_oob() {
 fn all_standard_tables_valid() {
     for i in 0..15 {
         let result = build_standard_table(i);
-        assert!(result.is_ok(), "standard table {i} failed to build: {:?}", result.err());
+        assert!(
+            result.is_ok(),
+            "standard table {i} failed to build: {:?}",
+            result.err()
+        );
     }
 }
 
@@ -167,10 +171,16 @@ fn parse_user_table_basic() {
     // Bits: 1,1, 1,1, 1, 1 = 0b111111_00 = 0xFC
     let mut data = vec![0u8; 11];
     data[0] = 0x00; // flags: HTOOB=0, HTPS=1, HTRS=1
-    // HTLOW = 0
-    data[1] = 0; data[2] = 0; data[3] = 0; data[4] = 0;
+                    // HTLOW = 0
+    data[1] = 0;
+    data[2] = 0;
+    data[3] = 0;
+    data[4] = 0;
     // HTHIGH = 4
-    data[5] = 0; data[6] = 0; data[7] = 0; data[8] = 4;
+    data[5] = 0;
+    data[6] = 0;
+    data[7] = 0;
+    data[8] = 4;
     // line data
     data[9] = 0xFC; // 111111_00
     data.push(0x00);
@@ -187,8 +197,11 @@ fn parse_user_table_basic() {
 fn parse_user_table_with_oob() {
     let mut data = vec![0u8; 11];
     data[0] = 0x01; // HTOOB=1, HTPS=1, HTRS=1
-    // HTLOW = 0, HTHIGH = 2
-    data[5] = 0; data[6] = 0; data[7] = 0; data[8] = 2;
+                    // HTLOW = 0, HTHIGH = 2
+    data[5] = 0;
+    data[6] = 0;
+    data[7] = 0;
+    data[8] = 2;
     // Line: PREFLEN=1, RANGELEN=1 → CURRANGELOW=0, next=2 → done
     // Lower: PREFLEN=1, Upper: PREFLEN=1, OOB: PREFLEN=1
     // Bits: 1,1, 1, 1, 1 = 0b11111_000 = 0xF8
@@ -221,7 +234,7 @@ fn align_boundary() {
     let mut hs = HuffmanState::new(&data);
 
     hs.get_bits(3); // read 3 bits
-    hs.align();     // skip remaining 5 bits
+    hs.align(); // skip remaining 5 bits
     let v = hs.get_bits(8);
     assert_eq!(v, 0xAB);
 }

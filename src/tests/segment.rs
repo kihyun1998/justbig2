@@ -2,11 +2,17 @@ use crate::segment::{SegmentHeader, SegmentType};
 
 /// Build a minimal segment header bytes:
 /// 4 bytes number + 1 byte flags + 1 byte rtscarf + ref_segs + 1 byte page + 4 bytes data_length
-pub(super) fn make_segment_header(number: u32, seg_type: u8, referred: &[u8], page: u8, data_len: u32) -> Vec<u8> {
+pub(super) fn make_segment_header(
+    number: u32,
+    seg_type: u8,
+    referred: &[u8],
+    page: u8,
+    data_len: u32,
+) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(&number.to_be_bytes());
     buf.push(seg_type); // flags (type in lower 6 bits)
-    // rtscarf: count in upper 3 bits (short form, max 4)
+                        // rtscarf: count in upper 3 bits (short form, max 4)
     let count = referred.len() as u8;
     buf.push(count << 5);
     // referred-to segment numbers (1 byte each since number <= 256)
@@ -66,7 +72,11 @@ fn dispatch_known_types() {
     for &(type_val, expected_type) in known_types {
         let data = make_segment_header(1, type_val, &[], 1, 0);
         let (hdr, _) = SegmentHeader::parse(&data).unwrap().unwrap();
-        assert_eq!(hdr.seg_type, Some(expected_type), "type {type_val} mismatch");
+        assert_eq!(
+            hdr.seg_type,
+            Some(expected_type),
+            "type {type_val} mismatch"
+        );
     }
 }
 

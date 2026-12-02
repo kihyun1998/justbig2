@@ -10,7 +10,7 @@ fn new_dimensions() {
     // stride = ceil(17/8) = 3
     assert_eq!(img.stride, 3);
     assert_eq!(img.data.len(), 15); // 3 * 5
-    // 초기값 0 (흰색)
+                                    // 초기값 0 (흰색)
     assert!(img.data.iter().all(|&b| b == 0));
 }
 

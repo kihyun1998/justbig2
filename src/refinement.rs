@@ -25,7 +25,11 @@ pub struct RefinementRegionParams {
 
 /// Stats size for refinement region.
 pub fn refinement_stats_size(template: u8) -> usize {
-    if template != 0 { 1 << 10 } else { 1 << 13 }
+    if template != 0 {
+        1 << 10
+    } else {
+        1 << 13
+    }
 }
 
 /// Decode a generic refinement region.
@@ -74,7 +78,8 @@ fn decode_refinement_template0(
             context |= (image.get_pixel(
                 (ix + params.grat[0] as i32) as u32,
                 (iy + params.grat[1] as i32) as u32,
-            ) as u32) << 3;
+            ) as u32)
+                << 3;
             // Reference pixels
             context |= (r.get_pixel((ix - dx + 1) as u32, (iy - dy + 1) as u32) as u32) << 4;
             context |= (r.get_pixel((ix - dx) as u32, (iy - dy + 1) as u32) as u32) << 5;
@@ -88,7 +93,8 @@ fn decode_refinement_template0(
             context |= (r.get_pixel(
                 (ix - dx + params.grat[2] as i32) as u32,
                 (iy - dy + params.grat[3] as i32) as u32,
-            ) as u32) << 12;
+            ) as u32)
+                << 12;
 
             let bit = as_.decode(&mut gr_stats[context as usize])?;
             image.set_pixel(x, y, bit);
@@ -143,9 +149,14 @@ fn decode_refinement_template1(
 fn implicit_value(r: &Jbig2Image, i: i32, j: i32) -> Option<u8> {
     let m = r.get_pixel(i as u32, j as u32);
     for &(dx, dy) in &[
-        (-1, -1), (0, -1), (1, -1),
-        (-1, 0),           (1, 0),
-        (-1, 1),  (0, 1),  (1, 1),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+        (-1, 0),
+        (1, 0),
+        (-1, 1),
+        (0, 1),
+        (1, 1),
     ] {
         if r.get_pixel((i + dx) as u32, (j + dy) as u32) != m {
             return None;
@@ -181,7 +192,11 @@ fn build_context(params: &RefinementRegionParams, image: &Jbig2Image, x: u32, y:
         ctx |= image.get_pixel((ix - 1) as u32, y) as u32;
         ctx |= (image.get_pixel((ix + 1) as u32, (iy - 1) as u32) as u32) << 1;
         ctx |= (image.get_pixel(x, (iy - 1) as u32) as u32) << 2;
-        ctx |= (image.get_pixel((ix + params.grat[0] as i32) as u32, (iy + params.grat[1] as i32) as u32) as u32) << 3;
+        ctx |= (image.get_pixel(
+            (ix + params.grat[0] as i32) as u32,
+            (iy + params.grat[1] as i32) as u32,
+        ) as u32)
+            << 3;
         ctx |= (r.get_pixel((ix - dx + 1) as u32, (iy - dy + 1) as u32) as u32) << 4;
         ctx |= (r.get_pixel((ix - dx) as u32, (iy - dy + 1) as u32) as u32) << 5;
         ctx |= (r.get_pixel((ix - dx - 1) as u32, (iy - dy + 1) as u32) as u32) << 6;
@@ -190,7 +205,11 @@ fn build_context(params: &RefinementRegionParams, image: &Jbig2Image, x: u32, y:
         ctx |= (r.get_pixel((ix - dx - 1) as u32, (iy - dy) as u32) as u32) << 9;
         ctx |= (r.get_pixel((ix - dx + 1) as u32, (iy - dy - 1) as u32) as u32) << 10;
         ctx |= (r.get_pixel((ix - dx) as u32, (iy - dy - 1) as u32) as u32) << 11;
-        ctx |= (r.get_pixel((ix - dx + params.grat[2] as i32) as u32, (iy - dy + params.grat[3] as i32) as u32) as u32) << 12;
+        ctx |= (r.get_pixel(
+            (ix - dx + params.grat[2] as i32) as u32,
+            (iy - dy + params.grat[3] as i32) as u32,
+        ) as u32)
+            << 12;
         ctx
     }
 }

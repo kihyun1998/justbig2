@@ -180,22 +180,31 @@ pub fn decode_halftone_region(
     for mg in 0..params.hgh {
         for ng in 0..params.hgw {
             // 8.8 fixed-point coordinate transform
-            let x = ((params.hgx as i64) + (mg as i64) * (params.hry as i64) + (ng as i64) * (params.hrx as i64)) >> 8;
-            let y = ((params.hgy as i64) + (mg as i64) * (params.hrx as i64) - (ng as i64) * (params.hry as i64)) >> 8;
+            let x = ((params.hgx as i64)
+                + (mg as i64) * (params.hry as i64)
+                + (ng as i64) * (params.hrx as i64))
+                >> 8;
+            let y = ((params.hgy as i64) + (mg as i64) * (params.hrx as i64)
+                - (ng as i64) * (params.hry as i64))
+                >> 8;
 
             // Skip mask check
             if params.henableskip {
                 let px = x;
                 let py = y;
-                if px + pdict.hpw as i64 <= 0 || px >= image.width as i64
-                    || py + pdict.hph as i64 <= 0 || py >= image.height as i64
+                if px + pdict.hpw as i64 <= 0
+                    || px >= image.width as i64
+                    || py + pdict.hph as i64 <= 0
+                    || py >= image.height as i64
                 {
                     continue;
                 }
             }
 
             // Get gray value (pattern index)
-            let mut gv = if (ng as usize) < gray_vals.len() && (mg as usize) < gray_vals[ng as usize].len() {
+            let mut gv = if (ng as usize) < gray_vals.len()
+                && (mg as usize) < gray_vals[ng as usize].len()
+            {
                 gray_vals[ng as usize][mg as usize]
             } else {
                 0

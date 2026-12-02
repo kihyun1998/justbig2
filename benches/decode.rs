@@ -27,5 +27,9 @@ fn bench_decode_annex_h_incremental(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_decode_annex_h, bench_decode_annex_h_incremental);
+criterion_group!(
+    benches,
+    bench_decode_annex_h,
+    bench_decode_annex_h_incremental
+);
 criterion_main!(benches);

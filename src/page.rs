@@ -67,7 +67,9 @@ impl Page {
         budget: &mut Budget,
     ) -> Result<()> {
         if data.len() < 19 {
-            return Err(Jbig2Error::InvalidData("page info segment too short".into()));
+            return Err(Jbig2Error::InvalidData(
+                "page info segment too short".into(),
+            ));
         }
 
         self.state = PageState::New;
@@ -133,15 +135,16 @@ impl Page {
         op: ComposeOp,
         budget: &mut Budget,
     ) -> Result<()> {
-        let image = self.image.as_mut().ok_or_else(|| {
-            Jbig2Error::InvalidData("page has no image".into())
-        })?;
+        let image = self
+            .image
+            .as_mut()
+            .ok_or_else(|| Jbig2Error::InvalidData("page has no image".into()))?;
 
         // Grow striped page if needed
         if self.striped && self.height == 0xFFFFFFFF {
-            let new_height = y.checked_add(src.height).ok_or_else(|| {
-                Jbig2Error::InvalidData("page height overflow".into())
-            })?;
+            let new_height = y
+                .checked_add(src.height)
+                .ok_or_else(|| Jbig2Error::InvalidData("page height overflow".into()))?;
             if image.height < new_height {
                 image.try_resize(image.width, new_height, self.flags & 4 != 0, budget)?;
             }

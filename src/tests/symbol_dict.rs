@@ -72,9 +72,9 @@ fn export_symbols() {
     let exported = SymbolDict::export(&input, &new_syms, &flags);
 
     assert_eq!(exported.n_symbols(), 3);
-    assert_eq!(exported.glyph(0).unwrap().width, 4);   // input[0]
-    assert_eq!(exported.glyph(1).unwrap().width, 6);   // new[0]
-    assert_eq!(exported.glyph(2).unwrap().width, 10);  // new[1]
+    assert_eq!(exported.glyph(0).unwrap().width, 4); // input[0]
+    assert_eq!(exported.glyph(1).unwrap().width, 6); // new[0]
+    assert_eq!(exported.glyph(2).unwrap().width, 10); // new[1]
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn parse_params_arithmetic() {
     let mut data = vec![0x08, 0x00];
     // SDAT for template 2: 2 bytes
     data.extend_from_slice(&[2, 0xFF]); // sdat[0]=2, sdat[1]=-1
-    // SDNUMEXSYMS = 10
+                                        // SDNUMEXSYMS = 10
     data.extend_from_slice(&10u32.to_be_bytes());
     // SDNUMNEWSYMS = 5
     data.extend_from_slice(&5u32.to_be_bytes());
@@ -132,7 +132,7 @@ fn parse_params_with_refagg() {
     // flags: SDHUFF=0, SDREFAGG=1, SDTEMPLATE=0, SDRTEMPLATE=0
     // → need 8 bytes SDAT + 4 bytes SDRAT
     let mut data = vec![0x00, 0x02]; // SDREFAGG=1
-    // SDAT for template 0: 8 bytes
+                                     // SDAT for template 0: 8 bytes
     data.extend_from_slice(&[3, 0xFF, 0xFD, 0xFF, 2, 0xFE, 0xFE, 0xFE]);
     // SDRAT for sdrtemplate 0: 4 bytes
     data.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);

@@ -56,12 +56,12 @@ fn decode_embedded_stream() {
     buf.extend_from_slice(&19u32.to_be_bytes());
 
     // Page info: 8x8, no stripe
-    buf.extend_from_slice(&8u32.to_be_bytes());  // width
-    buf.extend_from_slice(&8u32.to_be_bytes());  // height
-    buf.extend_from_slice(&0u32.to_be_bytes());  // x_res
-    buf.extend_from_slice(&0u32.to_be_bytes());  // y_res
-    buf.push(0);                                  // flags
-    buf.extend_from_slice(&0u16.to_be_bytes());  // striping
+    buf.extend_from_slice(&8u32.to_be_bytes()); // width
+    buf.extend_from_slice(&8u32.to_be_bytes()); // height
+    buf.extend_from_slice(&0u32.to_be_bytes()); // x_res
+    buf.extend_from_slice(&0u32.to_be_bytes()); // y_res
+    buf.push(0); // flags
+    buf.extend_from_slice(&0u16.to_be_bytes()); // striping
 
     // Segment 1: End of Page (type 49)
     buf.extend_from_slice(&1u32.to_be_bytes());

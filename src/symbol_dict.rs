@@ -67,11 +67,7 @@ impl SymbolDict {
     /// Given the input symbols and new symbols, produces the export list
     /// by toggling an export flag for runs of symbols.
     /// `flags[i]` = true means symbol i is exported.
-    pub fn export(
-        input_syms: &SymbolDict,
-        new_syms: &SymbolDict,
-        export_flags: &[bool],
-    ) -> Self {
+    pub fn export(input_syms: &SymbolDict, new_syms: &SymbolDict, export_flags: &[bool]) -> Self {
         let total = input_syms.n_symbols() + new_syms.n_symbols();
         let mut result = Vec::new();
 
@@ -151,11 +147,17 @@ impl SymbolDictParams {
             return None;
         }
         let sdnumexsyms = u32::from_be_bytes([
-            data[offset], data[offset + 1], data[offset + 2], data[offset + 3],
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
         ]);
         offset += 4;
         let sdnumnewsyms = u32::from_be_bytes([
-            data[offset], data[offset + 1], data[offset + 2], data[offset + 3],
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
         ]);
         offset += 4;
 

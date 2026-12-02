@@ -58,9 +58,21 @@ impl FileHeader {
                 return Ok(None);
             }
             let n_pages = u32::from_be_bytes([data[9], data[10], data[11], data[12]]);
-            Ok(Some((FileHeader { organization, n_pages: Some(n_pages) }, 13)))
+            Ok(Some((
+                FileHeader {
+                    organization,
+                    n_pages: Some(n_pages),
+                },
+                13,
+            )))
         } else {
-            Ok(Some((FileHeader { organization, n_pages: None }, 9)))
+            Ok(Some((
+                FileHeader {
+                    organization,
+                    n_pages: None,
+                },
+                9,
+            )))
         }
     }
 }

@@ -27,7 +27,13 @@ impl GenericRegionParams {
         let gb_template = (flags_byte >> 1) & 3;
         let tpgdon = (flags_byte >> 3) & 1 != 0;
 
-        let gbat_size = if mmr { 0 } else if gb_template == 0 { 8 } else { 2 };
+        let gbat_size = if mmr {
+            0
+        } else if gb_template == 0 {
+            8
+        } else {
+            2
+        };
 
         (
             GenericRegionParams {
@@ -168,7 +174,8 @@ fn decode_template0_opt(
             for x_minor in 0..minor_width {
                 let bit = as_.decode(&mut gb_stats[context as usize])? as u32;
                 result |= (bit as u8) << (7 - x_minor);
-                context = ((context & 0x7bf7) << 1) | bit
+                context = ((context & 0x7bf7) << 1)
+                    | bit
                     | ((line_m1 >> (7 - x_minor)) & 0x10)
                     | ((line_m2 >> (7 - x_minor)) & 0x800);
             }
@@ -198,29 +205,37 @@ fn decode_template0_unopt(
             context |= (image.get_pixel(
                 (x as i32 + params.gbat[0] as i32) as u32,
                 (y as i32 + params.gbat[1] as i32) as u32,
-            ) as u32) << 4;
+            ) as u32)
+                << 4;
             // Bits 5-9: pixels from row y-1
             for i in 0..5u32 {
-                context |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1)) as u32) << (5 + i);
+                context |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1))
+                    as u32)
+                    << (5 + i);
             }
             // Bits 10-11: adaptive pixels
             context |= (image.get_pixel(
                 (x as i32 + params.gbat[2] as i32) as u32,
                 (y as i32 + params.gbat[3] as i32) as u32,
-            ) as u32) << 10;
+            ) as u32)
+                << 10;
             context |= (image.get_pixel(
                 (x as i32 + params.gbat[4] as i32) as u32,
                 (y as i32 + params.gbat[5] as i32) as u32,
-            ) as u32) << 11;
+            ) as u32)
+                << 11;
             // Bits 12-14: pixels from row y-2
             for i in 0..3u32 {
-                context |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2)) as u32) << (12 + i);
+                context |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2))
+                    as u32)
+                    << (12 + i);
             }
             // Bit 15: adaptive pixel
             context |= (image.get_pixel(
                 (x as i32 + params.gbat[6] as i32) as u32,
                 (y as i32 + params.gbat[7] as i32) as u32,
-            ) as u32) << 15;
+            ) as u32)
+                << 15;
 
             let bit = as_.decode(&mut gb_stats[context as usize])?;
             image.set_pixel(x, y, bit);
@@ -242,22 +257,40 @@ fn decode_template1_opt(
     let gbh = image.height;
     let rowstride = image.stride;
 
-    if gbw == 0 { return Ok(()); }
+    if gbw == 0 {
+        return Ok(());
+    }
 
     for y in 0..gbh {
         let padded_width = (gbw + 7) & !7;
-        let mut line_m1: u32 = if y >= 1 { image.data[((y - 1) * rowstride) as usize] as u32 } else { 0 };
-        let mut line_m2: u32 = if y >= 2 { (image.data[((y - 2) * rowstride) as usize] as u32) << 5 } else { 0 };
+        let mut line_m1: u32 = if y >= 1 {
+            image.data[((y - 1) * rowstride) as usize] as u32
+        } else {
+            0
+        };
+        let mut line_m2: u32 = if y >= 2 {
+            (image.data[((y - 2) * rowstride) as usize] as u32) << 5
+        } else {
+            0
+        };
         let mut context = ((line_m1 >> 1) & 0x1f8) | ((line_m2 >> 1) & 0x1e00);
 
         for x in (0..padded_width).step_by(8) {
             let minor_width = if gbw - x > 8 { 8 } else { gbw - x };
             if y >= 1 {
-                let next = if x + 8 < gbw { image.data[((y - 1) * rowstride + (x >> 3) + 1) as usize] as u32 } else { 0 };
+                let next = if x + 8 < gbw {
+                    image.data[((y - 1) * rowstride + (x >> 3) + 1) as usize] as u32
+                } else {
+                    0
+                };
                 line_m1 = (line_m1 << 8) | next;
             }
             if y >= 2 {
-                let next = if x + 8 < gbw { (image.data[((y - 2) * rowstride + (x >> 3) + 1) as usize] as u32) << 5 } else { 0 };
+                let next = if x + 8 < gbw {
+                    (image.data[((y - 2) * rowstride + (x >> 3) + 1) as usize] as u32) << 5
+                } else {
+                    0
+                };
                 line_m2 = (line_m2 << 8) | next;
             }
 
@@ -265,7 +298,8 @@ fn decode_template1_opt(
             for x_minor in 0..minor_width {
                 let bit = as_.decode(&mut gb_stats[context as usize])? as u32;
                 result |= (bit as u8) << (7 - x_minor);
-                context = ((context & 0xefb) << 1) | bit
+                context = ((context & 0xefb) << 1)
+                    | bit
                     | ((line_m1 >> (8 - x_minor)) & 0x8)
                     | ((line_m2 >> (8 - x_minor)) & 0x200);
             }
@@ -295,14 +329,19 @@ fn decode_template1_unopt(
             context |= (image.get_pixel(
                 (x as i32 + params.gbat[0] as i32) as u32,
                 (y as i32 + params.gbat[1] as i32) as u32,
-            ) as u32) << 3;
+            ) as u32)
+                << 3;
             // Bits 4-8: row y-1
             for i in 0..5u32 {
-                context |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1)) as u32) << (4 + i);
+                context |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1))
+                    as u32)
+                    << (4 + i);
             }
             // Bits 9-12: row y-2
             for i in 0..4u32 {
-                context |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2)) as u32) << (9 + i);
+                context |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2))
+                    as u32)
+                    << (9 + i);
             }
 
             let bit = as_.decode(&mut gb_stats[context as usize])?;
@@ -325,22 +364,40 @@ fn decode_template2_opt(
     let gbh = image.height;
     let rowstride = image.stride;
 
-    if gbw == 0 { return Ok(()); }
+    if gbw == 0 {
+        return Ok(());
+    }
 
     for y in 0..gbh {
         let padded_width = (gbw + 7) & !7;
-        let mut line_m1: u32 = if y >= 1 { image.data[((y - 1) * rowstride) as usize] as u32 } else { 0 };
-        let mut line_m2: u32 = if y >= 2 { (image.data[((y - 2) * rowstride) as usize] as u32) << 4 } else { 0 };
+        let mut line_m1: u32 = if y >= 1 {
+            image.data[((y - 1) * rowstride) as usize] as u32
+        } else {
+            0
+        };
+        let mut line_m2: u32 = if y >= 2 {
+            (image.data[((y - 2) * rowstride) as usize] as u32) << 4
+        } else {
+            0
+        };
         let mut context = ((line_m1 >> 3) & 0x7c) | ((line_m2 >> 3) & 0x380);
 
         for x in (0..padded_width).step_by(8) {
             let minor_width = if gbw - x > 8 { 8 } else { gbw - x };
             if y >= 1 {
-                let next = if x + 8 < gbw { image.data[((y - 1) * rowstride + (x >> 3) + 1) as usize] as u32 } else { 0 };
+                let next = if x + 8 < gbw {
+                    image.data[((y - 1) * rowstride + (x >> 3) + 1) as usize] as u32
+                } else {
+                    0
+                };
                 line_m1 = (line_m1 << 8) | next;
             }
             if y >= 2 {
-                let next = if x + 8 < gbw { (image.data[((y - 2) * rowstride + (x >> 3) + 1) as usize] as u32) << 4 } else { 0 };
+                let next = if x + 8 < gbw {
+                    (image.data[((y - 2) * rowstride + (x >> 3) + 1) as usize] as u32) << 4
+                } else {
+                    0
+                };
                 line_m2 = (line_m2 << 8) | next;
             }
 
@@ -348,7 +405,8 @@ fn decode_template2_opt(
             for x_minor in 0..minor_width {
                 let bit = as_.decode(&mut gb_stats[context as usize])? as u32;
                 result |= (bit as u8) << (7 - x_minor);
-                context = ((context & 0x1bd) << 1) | bit
+                context = ((context & 0x1bd) << 1)
+                    | bit
                     | ((line_m1 >> (10 - x_minor)) & 0x4)
                     | ((line_m2 >> (10 - x_minor)) & 0x80);
             }
@@ -377,14 +435,19 @@ fn decode_template2_unopt(
             context |= (image.get_pixel(
                 (x as i32 + params.gbat[0] as i32) as u32,
                 (y as i32 + params.gbat[1] as i32) as u32,
-            ) as u32) << 2;
+            ) as u32)
+                << 2;
             // Bits 3-6: row y-1
             for i in 0..4u32 {
-                context |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(1)) as u32) << (3 + i);
+                context |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(1))
+                    as u32)
+                    << (3 + i);
             }
             // Bits 7-9: row y-2
             for i in 0..3u32 {
-                context |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2)) as u32) << (7 + i);
+                context |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2))
+                    as u32)
+                    << (7 + i);
             }
 
             let bit = as_.decode(&mut gb_stats[context as usize])?;
@@ -407,17 +470,27 @@ fn decode_template3_opt(
     let gbh = image.height;
     let rowstride = image.stride;
 
-    if gbw == 0 { return Ok(()); }
+    if gbw == 0 {
+        return Ok(());
+    }
 
     for y in 0..gbh {
         let padded_width = (gbw + 7) & !7;
-        let mut line_m1: u32 = if y >= 1 { image.data[((y - 1) * rowstride) as usize] as u32 } else { 0 };
+        let mut line_m1: u32 = if y >= 1 {
+            image.data[((y - 1) * rowstride) as usize] as u32
+        } else {
+            0
+        };
         let mut context = (line_m1 >> 1) & 0x3f0;
 
         for x in (0..padded_width).step_by(8) {
             let minor_width = if gbw - x > 8 { 8 } else { gbw - x };
             if y >= 1 {
-                let next = if x + 8 < gbw { image.data[((y - 1) * rowstride + (x >> 3) + 1) as usize] as u32 } else { 0 };
+                let next = if x + 8 < gbw {
+                    image.data[((y - 1) * rowstride + (x >> 3) + 1) as usize] as u32
+                } else {
+                    0
+                };
                 line_m1 = (line_m1 << 8) | next;
             }
 
@@ -425,8 +498,7 @@ fn decode_template3_opt(
             for x_minor in 0..minor_width {
                 let bit = as_.decode(&mut gb_stats[context as usize])? as u32;
                 result |= (bit as u8) << (7 - x_minor);
-                context = ((context & 0x1f7) << 1) | bit
-                    | ((line_m1 >> (8 - x_minor)) & 0x10);
+                context = ((context & 0x1f7) << 1) | bit | ((line_m1 >> (8 - x_minor)) & 0x10);
             }
             image.data[(y * rowstride + (x >> 3)) as usize] = result;
         }
@@ -454,10 +526,13 @@ fn decode_template3_unopt(
             context |= (image.get_pixel(
                 (x as i32 + params.gbat[0] as i32) as u32,
                 (y as i32 + params.gbat[1] as i32) as u32,
-            ) as u32) << 4;
+            ) as u32)
+                << 4;
             // Bits 5-9: row y-1
             for i in 0..5u32 {
-                context |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1)) as u32) << (5 + i);
+                context |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1))
+                    as u32)
+                    << (5 + i);
             }
 
             let bit = as_.decode(&mut gb_stats[context as usize])?;
@@ -542,16 +617,34 @@ fn build_context_t0(image: &Jbig2Image, params: &GenericRegionParams, x: u32, y:
     for i in 0..4u32 {
         ctx |= (image.get_pixel(x.wrapping_sub(1 + i), y) as u32) << i;
     }
-    ctx |= (image.get_pixel((x as i32 + params.gbat[0] as i32) as u32, (y as i32 + params.gbat[1] as i32) as u32) as u32) << 4;
+    ctx |= (image.get_pixel(
+        (x as i32 + params.gbat[0] as i32) as u32,
+        (y as i32 + params.gbat[1] as i32) as u32,
+    ) as u32)
+        << 4;
     for i in 0..5u32 {
-        ctx |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1)) as u32) << (5 + i);
+        ctx |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1)) as u32)
+            << (5 + i);
     }
-    ctx |= (image.get_pixel((x as i32 + params.gbat[2] as i32) as u32, (y as i32 + params.gbat[3] as i32) as u32) as u32) << 10;
-    ctx |= (image.get_pixel((x as i32 + params.gbat[4] as i32) as u32, (y as i32 + params.gbat[5] as i32) as u32) as u32) << 11;
+    ctx |= (image.get_pixel(
+        (x as i32 + params.gbat[2] as i32) as u32,
+        (y as i32 + params.gbat[3] as i32) as u32,
+    ) as u32)
+        << 10;
+    ctx |= (image.get_pixel(
+        (x as i32 + params.gbat[4] as i32) as u32,
+        (y as i32 + params.gbat[5] as i32) as u32,
+    ) as u32)
+        << 11;
     for i in 0..3u32 {
-        ctx |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2)) as u32) << (12 + i);
+        ctx |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2)) as u32)
+            << (12 + i);
     }
-    ctx |= (image.get_pixel((x as i32 + params.gbat[6] as i32) as u32, (y as i32 + params.gbat[7] as i32) as u32) as u32) << 15;
+    ctx |= (image.get_pixel(
+        (x as i32 + params.gbat[6] as i32) as u32,
+        (y as i32 + params.gbat[7] as i32) as u32,
+    ) as u32)
+        << 15;
     ctx
 }
 
@@ -560,12 +653,18 @@ fn build_context_t1(image: &Jbig2Image, params: &GenericRegionParams, x: u32, y:
     for i in 0..3u32 {
         ctx |= (image.get_pixel(x.wrapping_sub(1 + i), y) as u32) << i;
     }
-    ctx |= (image.get_pixel((x as i32 + params.gbat[0] as i32) as u32, (y as i32 + params.gbat[1] as i32) as u32) as u32) << 3;
+    ctx |= (image.get_pixel(
+        (x as i32 + params.gbat[0] as i32) as u32,
+        (y as i32 + params.gbat[1] as i32) as u32,
+    ) as u32)
+        << 3;
     for i in 0..5u32 {
-        ctx |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1)) as u32) << (4 + i);
+        ctx |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1)) as u32)
+            << (4 + i);
     }
     for i in 0..4u32 {
-        ctx |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2)) as u32) << (9 + i);
+        ctx |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2)) as u32)
+            << (9 + i);
     }
     ctx
 }
@@ -574,12 +673,18 @@ fn build_context_t2(image: &Jbig2Image, params: &GenericRegionParams, x: u32, y:
     let mut ctx: u32 = 0;
     ctx |= image.get_pixel(x.wrapping_sub(1), y) as u32;
     ctx |= (image.get_pixel(x.wrapping_sub(2), y) as u32) << 1;
-    ctx |= (image.get_pixel((x as i32 + params.gbat[0] as i32) as u32, (y as i32 + params.gbat[1] as i32) as u32) as u32) << 2;
+    ctx |= (image.get_pixel(
+        (x as i32 + params.gbat[0] as i32) as u32,
+        (y as i32 + params.gbat[1] as i32) as u32,
+    ) as u32)
+        << 2;
     for i in 0..4u32 {
-        ctx |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(1)) as u32) << (3 + i);
+        ctx |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(1)) as u32)
+            << (3 + i);
     }
     for i in 0..3u32 {
-        ctx |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2)) as u32) << (7 + i);
+        ctx |= (image.get_pixel(x.wrapping_sub(1).wrapping_add(i), y.wrapping_sub(2)) as u32)
+            << (7 + i);
     }
     ctx
 }
@@ -589,9 +694,14 @@ fn build_context_t3(image: &Jbig2Image, params: &GenericRegionParams, x: u32, y:
     for i in 0..4u32 {
         ctx |= (image.get_pixel(x.wrapping_sub(1 + i), y) as u32) << i;
     }
-    ctx |= (image.get_pixel((x as i32 + params.gbat[0] as i32) as u32, (y as i32 + params.gbat[1] as i32) as u32) as u32) << 4;
+    ctx |= (image.get_pixel(
+        (x as i32 + params.gbat[0] as i32) as u32,
+        (y as i32 + params.gbat[1] as i32) as u32,
+    ) as u32)
+        << 4;
     for i in 0..5u32 {
-        ctx |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1)) as u32) << (5 + i);
+        ctx |= (image.get_pixel(x.wrapping_sub(2).wrapping_add(i), y.wrapping_sub(1)) as u32)
+            << (5 + i);
     }
     ctx
 }

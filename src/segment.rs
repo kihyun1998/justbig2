@@ -134,7 +134,12 @@ impl SegmentHeader {
             let seg_num = match ref_seg_size {
                 1 => data[offset] as u32,
                 2 => u16::from_be_bytes([data[offset], data[offset + 1]]) as u32,
-                4 => u32::from_be_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]]),
+                4 => u32::from_be_bytes([
+                    data[offset],
+                    data[offset + 1],
+                    data[offset + 2],
+                    data[offset + 3],
+                ]),
                 _ => unreachable!(),
             };
             referred_to_segments.push(seg_num);
@@ -143,7 +148,12 @@ impl SegmentHeader {
 
         // 7.2.6 page association
         let page_association = if pa_size == 4 {
-            let v = u32::from_be_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]]);
+            let v = u32::from_be_bytes([
+                data[offset],
+                data[offset + 1],
+                data[offset + 2],
+                data[offset + 3],
+            ]);
             offset += 4;
             v
         } else {
@@ -153,7 +163,12 @@ impl SegmentHeader {
         };
 
         // 7.2.7 data length
-        let data_length = u32::from_be_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]]);
+        let data_length = u32::from_be_bytes([
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+        ]);
         offset += 4;
 
         Ok(Some((
@@ -184,7 +199,9 @@ pub struct RegionSegmentInfo {
 impl RegionSegmentInfo {
     pub fn parse(data: &[u8]) -> Result<Self> {
         if data.len() < 17 {
-            return Err(Jbig2Error::InvalidData("region segment info too short".into()));
+            return Err(Jbig2Error::InvalidData(
+                "region segment info too short".into(),
+            ));
         }
         Ok(RegionSegmentInfo {
             width: u32::from_be_bytes([data[0], data[1], data[2], data[3]]),

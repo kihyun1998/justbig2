@@ -20,29 +20,29 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 // Internal modules
-pub mod error;
-pub mod budget;
-pub mod image;
-pub mod bitreader;
 pub mod arith;
-pub mod arith_int;
 pub mod arith_iaid;
-pub mod huffman;
-pub mod header;
-pub mod segment;
-pub mod page;
+pub mod arith_int;
+pub mod bitreader;
+pub mod budget;
 pub mod decoder;
+pub mod error;
 pub mod generic;
+pub mod halftone;
+pub mod header;
+pub mod huffman;
+pub mod image;
 pub mod mmr;
+pub mod page;
 pub mod refinement;
+pub mod segment;
 pub mod symbol_dict;
 pub mod text;
-pub mod halftone;
 
 // --- Public API re-exports ---
 
-pub use error::{Jbig2Error, Result};
 pub use decoder::{Decoder, StoredSegment};
+pub use error::{Jbig2Error, Result};
 
 /// A decoded JBIG2 page image.
 #[derive(Debug, Clone)]

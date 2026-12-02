@@ -80,9 +80,9 @@ fn embedded_mode() {
 
     // Page info data
     buf.extend_from_slice(&16u32.to_be_bytes()); // width
-    buf.extend_from_slice(&4u32.to_be_bytes());  // height
-    buf.extend_from_slice(&0u32.to_be_bytes());  // x_res
-    buf.extend_from_slice(&0u32.to_be_bytes());  // y_res
+    buf.extend_from_slice(&4u32.to_be_bytes()); // height
+    buf.extend_from_slice(&0u32.to_be_bytes()); // x_res
+    buf.extend_from_slice(&0u32.to_be_bytes()); // y_res
     buf.push(0);
     buf.extend_from_slice(&0u16.to_be_bytes());
 

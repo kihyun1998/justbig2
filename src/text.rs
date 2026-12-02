@@ -74,7 +74,11 @@ impl TextRegionParams {
         let sbdefpixel = (flags & 0x0200) != 0;
         // SBDSOFFSET is a signed 5-bit value
         let raw_offset = ((flags >> 10) & 0x1F) as i32;
-        let sbdsoffset = if raw_offset > 15 { raw_offset - 32 } else { raw_offset };
+        let sbdsoffset = if raw_offset > 15 {
+            raw_offset - 32
+        } else {
+            raw_offset
+        };
         let sbrtemplate = ((flags >> 15) & 1) as u8;
 
         let mut offset = 2;
@@ -105,7 +109,10 @@ impl TextRegionParams {
             return None;
         }
         let sbnuminstances = u32::from_be_bytes([
-            data[offset], data[offset + 1], data[offset + 2], data[offset + 3],
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
         ]);
         offset += 4;
 
@@ -284,13 +291,7 @@ fn lookup_glyph(dicts: &[&SymbolDict], id: u32) -> Option<Jbig2Image> {
 }
 
 /// Compute final (x, y) placement from S, T, TRANSPOSED, and REFCORNER.
-fn compute_placement(
-    params: &TextRegionParams,
-    s: i32,
-    t: i32,
-    w: u32,
-    h: u32,
-) -> (i32, i32) {
+fn compute_placement(params: &TextRegionParams, s: i32, t: i32, w: u32, h: u32) -> (i32, i32) {
     let w = w as i32;
     let h = h as i32;
 
