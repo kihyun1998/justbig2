@@ -5,7 +5,7 @@ use justbig2::header::MAGIC;
 
 #[test]
 fn decode_annex_h() {
-    let data = include_bytes!("../vendor/jbig2dec/annex-h.jbig2");
+    let data = include_bytes!("fixtures/annex-h.jbig2");
     let mut dec = Decoder::new();
     dec.write(data).unwrap();
 
@@ -28,7 +28,7 @@ fn decode_annex_h() {
 
 #[test]
 fn decode_annex_h_deterministic() {
-    let data = include_bytes!("../vendor/jbig2dec/annex-h.jbig2");
+    let data = include_bytes!("fixtures/annex-h.jbig2");
 
     let mut dec1 = Decoder::new();
     dec1.write(data).unwrap();
@@ -90,7 +90,7 @@ fn decode_embedded_stream() {
 #[test]
 fn truncated_stream() {
     // Feed only the file header — not enough for a full page
-    let data = include_bytes!("../vendor/jbig2dec/annex-h.jbig2");
+    let data = include_bytes!("fixtures/annex-h.jbig2");
     let header_only = &data[..13]; // Just the file header
     let mut dec = Decoder::new();
     // Should not panic
@@ -156,7 +156,7 @@ fn missing_reference() {
 #[test]
 fn incremental_annex_h() {
     // Feed annex-h byte by byte
-    let data = include_bytes!("../vendor/jbig2dec/annex-h.jbig2");
+    let data = include_bytes!("fixtures/annex-h.jbig2");
     let mut dec = Decoder::new();
     for &b in data.iter() {
         dec.write(&[b]).unwrap();

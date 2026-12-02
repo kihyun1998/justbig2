@@ -5,7 +5,7 @@
 //! ```rust
 //! use justbig2::{Decoder, Page};
 //!
-//! let data = include_bytes!("../vendor/jbig2dec/annex-h.jbig2");
+//! let data = include_bytes!("../tests/fixtures/annex-h.jbig2");
 //! let mut decoder = Decoder::new();
 //! decoder.write(data).unwrap();
 //!

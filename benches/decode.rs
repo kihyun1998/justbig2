@@ -1,7 +1,7 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use justbig2::Decoder;
 
-const ANNEX_H: &[u8] = include_bytes!("../vendor/jbig2dec/annex-h.jbig2");
+const ANNEX_H: &[u8] = include_bytes!("../tests/fixtures/annex-h.jbig2");
 
 fn bench_decode_annex_h(c: &mut Criterion) {
     c.bench_function("decode_annex_h", |b| {

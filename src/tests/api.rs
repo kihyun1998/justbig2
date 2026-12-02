@@ -3,7 +3,7 @@ use crate::header::MAGIC;
 
 #[test]
 fn basic_decode_flow() {
-    let data = include_bytes!("../../vendor/jbig2dec/annex-h.jbig2");
+    let data = include_bytes!("../../tests/fixtures/annex-h.jbig2");
     let pages = decode(data).unwrap();
 
     assert!(pages.len() >= 1, "should have at least 1 page, got {}", pages.len());
@@ -61,7 +61,7 @@ fn api_embedded_flow() {
 
 #[test]
 fn decoder_method_page() {
-    let data = include_bytes!("../../vendor/jbig2dec/annex-h.jbig2");
+    let data = include_bytes!("../../tests/fixtures/annex-h.jbig2");
     let mut dec = Decoder::new();
     dec.write(data).unwrap();
 
