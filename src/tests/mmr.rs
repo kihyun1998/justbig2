@@ -84,6 +84,14 @@ fn consumed_bytes_reported() {
 }
 
 #[test]
+fn consumed_bytes_round_up_to_a_partial_byte() {
+    let data = vec![0x80, 0x08, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00];
+    let mut image = Jbig2Image::new(8, 2);
+    let consumed = decode_generic_mmr(&data, &mut image).unwrap();
+    assert_eq!(consumed, 4);
+}
+
+#[test]
 fn zero_height() {
     let data = eofb_stream();
     let mut image = Jbig2Image::new(8, 0);
