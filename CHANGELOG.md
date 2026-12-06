@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A generic region segment shorter than its fixed header and adaptive template bytes is an `InvalidData` error instead of a panic
 - A region whose x or y is above `i32::MAX` is clipped away instead of being drawn at the wrong place on a page of known height, and a region at x or y `0x8000_0000` no longer panics in a debug build; a striped page of unknown height still grows to hold the region. `Jbig2Image::compose()` no longer panics at any offset
 - A halftone pattern whose grid position is beyond the `i32` range is clipped instead of wrapping to another place
+- The README no longer lists pattern dictionary, halftone, refinement, code table and intermediate text region segments as supported: the decoder skips them
 
 ## [0.2.0] - 2026-03-20
 

@@ -6,7 +6,7 @@ Decodes JBIG2 (ITU T.88) compressed bi-level images used in PDF documents, fax t
 
 ## Features
 
-- **Full JBIG2 decoding** — Generic, Text, Halftone, Refinement regions
+- **JBIG2 decoding** — Generic and Text regions; see [Supported Segment Types](#supported-segment-types) for what is not decoded yet
 - **Arithmetic & MMR coding** — QM arithmetic decoder + CCITT Group 4
 - **Symbol dictionaries** — Glyph reuse across pages
 - **Streaming API** — Feed data incrementally or all at once
@@ -134,20 +134,22 @@ let pixel = page.get_pixel(x, y);
 | Type | Segment | Status |
 |------|---------|--------|
 | 0 | Symbol Dictionary | Supported |
-| 4, 6, 7 | Text Region | Supported (arithmetic) |
-| 16 | Pattern Dictionary | Supported |
-| 20, 22, 23 | Halftone Region | Supported |
+| 4 | Intermediate Text Region | Not yet decoded (skipped) |
+| 6, 7 | Text Region | Supported (arithmetic) |
+| 16 | Pattern Dictionary | Not yet decoded (skipped) |
+| 20, 22, 23 | Halftone Region | Not yet decoded (skipped) |
 | 38, 39 | Generic Region | Supported |
-| 40, 42, 43 | Refinement Region | Supported |
+| 40, 42, 43 | Refinement Region | Not yet decoded (skipped) |
 | 48 | Page Information | Supported |
 | 49, 50, 51 | End of Page/Stripe/File | Supported |
 | 52 | Profile | Parsed (informational) |
-| 53 | Code Table | Supported |
+| 53 | Code Table | Not yet decoded (skipped) |
 | 62 | Extension | Parsed (comments) |
 
 ## Limitations
 
 - **Huffman-coded text regions** — Only arithmetic coding path is implemented. Arithmetic coding is used by the vast majority of real-world JBIG2 files.
+- **Refinement inside text regions** — A glyph marked for refinement is placed as it is in its dictionary, without the refinement.
 - **Color Palette segments (type 54)** — Not implemented. Defined in the spec but rarely used in practice.
 - **Intermediate Generic Region (type 36)** — Not implemented. Not seen in real-world files.
 - **12 adaptive template pixels (T.88 amendment 2)** — Not supported.
