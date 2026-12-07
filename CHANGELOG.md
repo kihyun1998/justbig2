@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Jbig2Error` is `#[non_exhaustive]`: a `match` on it outside this crate needs a wildcard arm
 - `Jbig2Image::compose()` takes its offsets as `i64` instead of `i32`: a direct caller passing `i32` values converts them with `i64::from()`
 - A bitmap of more than `u32::MAX` bytes is an `InvalidData` error in every decode function, including `decode()`, `decode_embedded()` and `decode_embedded_with_globals()`, instead of wrapping to a smaller buffer. `Jbig2Image::new()`, `Jbig2Image::resize()` and `PatternDict::from_collective()` panic in that case
+- Malformed MMR data is an `InvalidData` error instead of a partly decoded region returned as `Ok`: a code word in none of the ITU-T T.6 code tables, an extension code (which T.88 6.2.6 does not allow), a changing element outside the line, or a code no T.6 coder produces: a vertical mode that puts a1 on or left of a0, a pass mode at the end of the line, or a run of length 0 inside a line (a line may still start with a white run of 0, and a horizontal mode whose first run reaches the end of the line still codes a second run of 0). MMR data that ends before the bitmap is complete, even inside a code word, still decodes, with the remaining rows white
+- `decode_generic_mmr()` and `decode_halftone_mmr()` count an EOFB after the last row in the bytes they return, so data that follows it starts after it
 
 ### Fixed
 - The row stride no longer overflows for widths above `u32::MAX - 7`
@@ -40,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The published crate includes `tests/fixtures/`, so `cargo test` and the Quick Start doc example compile and pass in the unpacked package
 - Arithmetic-coded data that ends without a marker code decodes as ITU-T T.88 describes for data that ends at one: the decoder reads the end of the data as the marker code and is fed 1-bits from there (T.88 E.3.4), where it was fed 0-bits before. Data trimmed as T.88 E.2.10 allows now decodes as the encoder meant
 - A region whose x or y is above `i32::MAX` is clipped away instead of being drawn at the wrong place on a page of known height, and a region at x or y `0x8000_0000` no longer panics in a debug build; a striped page of unknown height still grows to hold the region. `Jbig2Image::compose()` no longer panics at any offset
+- MMR decoding reads every run code of the ITU-T T.6 code tables as T.6 defines it. Of the 208 run codes, counting the make-up codes both colours share once per colour, 79 were rejected with "invalid MMR run code", every white make-up code from 704 up among them, and 42 decoded without an error to a run of the wrong length, so the T.88 conformance stream `F01_200_TT9` failed to decode. The generic region on page 1 of the T.88 Annex H.1 datastream decoded to a wrong bitmap; it now decodes to the bitmap of its arithmetic-coded twin on page 2, as Annex H.1 says it should
 - A halftone pattern whose grid position is beyond the `i32` range is clipped instead of wrapping to another place
 - The README no longer lists pattern dictionary, halftone, refinement, code table and intermediate text region segments as supported: the decoder skips them
 

@@ -1,10 +1,11 @@
+use crate::error::Jbig2Error;
 use crate::image::Jbig2Image;
 use crate::mmr::decode_generic_mmr;
 
-/// EOFB marker: 000000000001 000000000001 (24 bits)
-/// In byte-aligned MSB-first: 0x00, 0x10, 0x01
 fn eofb_stream() -> Vec<u8> {
-    vec![0x00, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]
+    let mut data = pack(&[EOFB]);
+    data.extend_from_slice(&[0; 5]);
+    data
 }
 
 #[test]
@@ -110,4 +111,294 @@ fn deterministic() {
     decode_generic_mmr(&data, &mut img2).unwrap();
 
     assert_eq!(img1.data, img2.data);
+}
+
+fn pack(codes: &[&str]) -> Vec<u8> {
+    let bits: Vec<u8> = codes
+        .iter()
+        .flat_map(|c| c.bytes().map(|b| b - b'0'))
+        .collect();
+    bits.chunks(8)
+        .map(|c| {
+            c.iter()
+                .enumerate()
+                .fold(0u8, |a, (i, &b)| a | (b << (7 - i)))
+        })
+        .collect()
+}
+
+fn row(image: &Jbig2Image, y: u32) -> String {
+    (0..image.width)
+        .map(|x| if image.get_pixel(x, y) == 1 { '#' } else { '.' })
+        .collect()
+}
+
+fn runs(spec: &[(char, usize)]) -> String {
+    spec.iter().map(|&(c, n)| c.to_string().repeat(n)).collect()
+}
+
+fn assert_invalid_data(result: crate::error::Result<usize>) {
+    assert!(
+        matches!(result, Err(Jbig2Error::InvalidData(_))),
+        "{result:?}"
+    );
+}
+
+const H: &str = "001";
+const P: &str = "0001";
+const V0: &str = "1";
+const VR1: &str = "011";
+const VR2: &str = "000011";
+const VR3: &str = "0000011";
+const VL1: &str = "010";
+const VL2: &str = "000010";
+const VL3: &str = "0000010";
+const UNCOMPRESSED_MODE_EXTENSION: &str = "0000001111";
+const EOFB: &str = "000000000001000000000001";
+
+const WHITE_0: &str = "00110101";
+const WHITE_2: &str = "0111";
+const WHITE_3: &str = "1000";
+const WHITE_4: &str = "1011";
+const WHITE_5: &str = "1100";
+const WHITE_6: &str = "1110";
+const WHITE_8: &str = "10011";
+const WHITE_MAKE_UP_1792: &str = "00000001000";
+const BLACK_0: &str = "0000110111";
+const BLACK_2: &str = "11";
+const BLACK_3: &str = "10";
+const BLACK_4: &str = "011";
+const BLACK_6: &str = "0010";
+const BLACK_9: &str = "000100";
+const BLACK_16: &str = "0000010111";
+const BLACK_MAKE_UP_64: &str = "0000001111";
+const BLACK_MAKE_UP_128: &str = "000011001000";
+const MAKE_UP_2560: &str = "000000011111";
+
+#[test]
+fn horizontal_mode_codes_two_runs_with_a_make_up_code() {
+    let data = pack(&[H, WHITE_0, BLACK_MAKE_UP_128, BLACK_2, V0]);
+    let mut image = Jbig2Image::new(200, 1);
+    let consumed = decode_generic_mmr(&data, &mut image).unwrap();
+    assert_eq!(row(&image, 0), runs(&[('#', 130), ('.', 70)]));
+    assert_eq!(consumed, 4);
+}
+
+#[test]
+fn vertical_modes_place_a1_relative_to_b1() {
+    let line_0 = [H, WHITE_4, BLACK_4, V0];
+    let line_1 = [VR2, VL1, V0];
+    let data = pack(&[&line_0[..], &line_1].concat());
+    let mut image = Jbig2Image::new(16, 2);
+    decode_generic_mmr(&data, &mut image).unwrap();
+    assert_eq!(row(&image, 0), "....####........");
+    assert_eq!(row(&image, 1), "......#.........");
+}
+
+#[test]
+fn each_vertical_mode_places_a1_at_its_distance_from_b1() {
+    let cases = [
+        (VL3, "...#########...."),
+        (VL2, "....########...."),
+        (VL1, ".....#######...."),
+        (V0, "......######...."),
+        (VR1, ".......#####...."),
+        (VR2, "........####...."),
+        (VR3, ".........###...."),
+    ];
+    for (vertical, expected) in cases {
+        let line_0 = [H, WHITE_6, BLACK_6, V0];
+        let line_1 = [vertical, V0, V0];
+        let data = pack(&[&line_0[..], &line_1].concat());
+        let mut image = Jbig2Image::new(16, 2);
+        decode_generic_mmr(&data, &mut image).unwrap();
+        assert_eq!(row(&image, 0), "......######....");
+        assert_eq!(row(&image, 1), expected, "{vertical}");
+    }
+}
+
+#[test]
+fn pass_mode_moves_a0_under_b2() {
+    let line_0 = [H, WHITE_2, BLACK_3, V0];
+    let line_1 = [P, H, WHITE_5, BLACK_2, V0];
+    let data = pack(&[&line_0[..], &line_1].concat());
+    let mut image = Jbig2Image::new(16, 2);
+    decode_generic_mmr(&data, &mut image).unwrap();
+    assert_eq!(row(&image, 0), "..###...........");
+    assert_eq!(row(&image, 1), "..........##....");
+}
+
+#[test]
+fn runs_from_1792_up_use_the_shared_make_up_codes() {
+    let white_1800 = [WHITE_MAKE_UP_1792, WHITE_8];
+    let black_5200 = [MAKE_UP_2560, MAKE_UP_2560, BLACK_MAKE_UP_64, BLACK_16];
+    let data = pack(&[&[H][..], &white_1800, &black_5200, &[V0]].concat());
+    let mut image = Jbig2Image::new(7100, 1);
+    decode_generic_mmr(&data, &mut image).unwrap();
+    assert_eq!(
+        row(&image, 0),
+        runs(&[('.', 1800), ('#', 5200), ('.', 100)])
+    );
+}
+
+#[test]
+fn an_extension_code_is_invalid_data() {
+    let data = pack(&[UNCOMPRESSED_MODE_EXTENSION, V0]);
+    assert_invalid_data(decode_generic_mmr(&data, &mut Jbig2Image::new(8, 1)));
+}
+
+#[test]
+fn a_code_word_no_table_holds_is_invalid_data() {
+    let data = [0x01, 0xFF, 0xFF, 0xFF];
+    assert_invalid_data(decode_generic_mmr(&data, &mut Jbig2Image::new(8, 1)));
+}
+
+#[test]
+fn a_vertical_mode_a1_past_the_line_end_is_invalid_data() {
+    let data = pack(&[VR3]);
+    assert_invalid_data(decode_generic_mmr(&data, &mut Jbig2Image::new(8, 1)));
+}
+
+#[test]
+fn a_vertical_mode_a1_left_of_a0_is_invalid_data() {
+    let line_0 = [H, WHITE_4, BLACK_4, V0];
+    let line_1 = [VR3, VL3, V0];
+    let data = pack(&[&line_0[..], &line_1].concat());
+    assert_invalid_data(decode_generic_mmr(&data, &mut Jbig2Image::new(16, 2)));
+}
+
+#[test]
+fn a_horizontal_run_past_the_line_end_is_invalid_data() {
+    let data = pack(&[H, WHITE_0, BLACK_9]);
+    assert_invalid_data(decode_generic_mmr(&data, &mut Jbig2Image::new(8, 1)));
+}
+
+#[test]
+fn data_ending_inside_the_bitmap_leaves_the_rest_white() {
+    let data = pack(&[H, WHITE_2, BLACK_3, V0]);
+    let mut image = Jbig2Image::new(8, 3);
+    image.data.fill(0xFF);
+    let consumed = decode_generic_mmr(&data, &mut image).unwrap();
+    assert_eq!(row(&image, 0), "..###...");
+    assert_eq!(row(&image, 1), "........");
+    assert_eq!(row(&image, 2), "........");
+    assert_eq!(consumed, data.len());
+}
+
+#[test]
+fn data_ending_inside_an_eofb_ends_the_bitmap() {
+    let data = pack(&[V0, &EOFB[..12]]);
+    let mut image = Jbig2Image::new(8, 2);
+    assert_eq!(decode_generic_mmr(&data, &mut image).unwrap(), 2);
+    assert!(image.data.iter().all(|&b| b == 0));
+}
+
+#[test]
+fn eofb_after_the_last_line_is_consumed() {
+    let mut data = pack(&[V0, EOFB]);
+    data.extend_from_slice(&[0xFF, 0xFF]);
+    let mut image = Jbig2Image::new(8, 1);
+    assert_eq!(decode_generic_mmr(&data, &mut image).unwrap(), 4);
+}
+
+#[test]
+fn b1_is_strictly_right_of_a0() {
+    let line_0 = [H, WHITE_4, BLACK_2, V0];
+    let line_1 = [VR2, V0];
+    let data = pack(&[&line_0[..], &line_1].concat());
+    let mut image = Jbig2Image::new(16, 2);
+    decode_generic_mmr(&data, &mut image).unwrap();
+    assert_eq!(row(&image, 0), "....##..........");
+    assert_eq!(row(&image, 1), "......##########");
+}
+
+#[test]
+fn a_vertical_mode_a1_on_a0_is_invalid_data() {
+    let line_0 = [H, WHITE_3, BLACK_2, V0];
+    let line_1 = [V0, VL2, V0];
+    let data = pack(&[&line_0[..], &line_1].concat());
+    assert_invalid_data(decode_generic_mmr(&data, &mut Jbig2Image::new(12, 2)));
+}
+
+#[test]
+fn a_pass_mode_whose_b2_is_the_line_end_is_invalid_data() {
+    let data = pack(&[P, V0]);
+    assert_invalid_data(decode_generic_mmr(&data, &mut Jbig2Image::new(8, 1)));
+}
+
+#[test]
+fn a_run_of_length_0_inside_a_line_is_invalid_data() {
+    let second_run_of_0 = pack(&[H, WHITE_3, BLACK_0, V0]);
+    assert_invalid_data(decode_generic_mmr(
+        &second_run_of_0,
+        &mut Jbig2Image::new(8, 1),
+    ));
+    let first_run_of_0_after_a0 = pack(&[H, WHITE_2, BLACK_2, H, WHITE_0, BLACK_2, V0]);
+    assert_invalid_data(decode_generic_mmr(
+        &first_run_of_0_after_a0,
+        &mut Jbig2Image::new(8, 1),
+    ));
+}
+
+#[test]
+fn a_run_of_length_0_after_a_run_to_the_line_end_is_allowed() {
+    let data = pack(&[H, WHITE_3, BLACK_2, H, WHITE_3, BLACK_0]);
+    let mut image = Jbig2Image::new(8, 1);
+    decode_generic_mmr(&data, &mut image).unwrap();
+    assert_eq!(row(&image, 0), "...##...");
+}
+
+const ANNEX_H: &[u8] = include_bytes!("../../tests/fixtures/annex-h.jbig2");
+
+fn annex_h_segment_data(number: u32) -> &'static [u8] {
+    use crate::header::FileHeader;
+    use crate::segment::SegmentHeader;
+
+    let (_, mut at) = FileHeader::parse(ANNEX_H).unwrap().unwrap();
+    loop {
+        let (header, header_len) = SegmentHeader::parse(&ANNEX_H[at..]).unwrap().unwrap();
+        let data = &ANNEX_H[at + header_len..][..header.data_length as usize];
+        if header.number == number {
+            return data;
+        }
+        at += header_len + data.len();
+    }
+}
+
+fn annex_h_generic_region(
+    number: u32,
+) -> (
+    crate::generic::GenericRegionParams,
+    Jbig2Image,
+    &'static [u8],
+) {
+    use crate::generic::GenericRegionParams;
+    use crate::segment::RegionSegmentInfo;
+
+    let data = annex_h_segment_data(number);
+    let info = RegionSegmentInfo::parse(&data[..17]).unwrap();
+    let (mut params, at_pixels_len) = GenericRegionParams::parse(data[17]);
+    let coded = 18 + at_pixels_len;
+    params.set_gbat(&data[18..coded]);
+    let image = Jbig2Image::new(info.width, info.height);
+    (params, image, &data[coded..])
+}
+
+#[test]
+fn annex_h1_mmr_generic_region_matches_its_arithmetic_twin() {
+    use crate::arith::ArithState;
+    use crate::generic::{decode_generic_region, stats_size};
+
+    let (params, mut mmr, coded) = annex_h_generic_region(4);
+    assert!(params.mmr);
+    decode_generic_mmr(coded, &mut mmr).unwrap();
+
+    let (params, mut arithmetic, coded) = annex_h_generic_region(11);
+    assert!(!params.mmr);
+    let mut state = ArithState::new(coded).unwrap();
+    let mut stats = vec![0; stats_size(params.gb_template)];
+    decode_generic_region(&params, &mut state, &mut arithmetic, &mut stats).unwrap();
+
+    assert!(mmr.data.iter().any(|&b| b != 0));
+    assert_eq!(mmr.data, arithmetic.data);
 }

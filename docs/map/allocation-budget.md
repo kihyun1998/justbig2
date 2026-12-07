@@ -53,8 +53,9 @@ declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
   (`n * size_of::<Option<Jbig2Image>>()`), each text region's IAID context
   (`1 << SBSYMCODELEN` bytes), and, at module level, pattern slots and
   pattern bitmaps. Not counted: the `page_out` clone of a finished page, and
-  the allocations #1 left out (the referred-to list, segment data, the MMR
-  line buffer).
+  the allocations #1 left out (the referred-to list, segment data), and the
+  MMR decoder's lists of changing elements, which #14 left out
+  (`mmr-decoding.md`).
 - The README, the `decode_with_limit` doc comment and the 0.3.0 CHANGELOG
   entry list these counted items; the README and the CHANGELOG add the
   globals stream, which only the functions that take globals read. The

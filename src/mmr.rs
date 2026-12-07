@@ -1,506 +1,521 @@
-//! MMR (Modified Modified Read / CCITT Group 4) decoder.
-//!
-//! Ported from jbig2dec/jbig2_mmr.c.
+//! MMR decoding (ITU-T T.88 6.2.6): the two-dimensional coding of
+//! ITU-T T.6 2.2, read with the code words of T.6 Tables 1 to 3.
 
-use alloc::vec;
+use alloc::vec::Vec;
 
 use crate::error::{Jbig2Error, Result};
 use crate::image::Jbig2Image;
 
-const MINUS1: u32 = u32::MAX;
+const WHITE_TERMINATING: [&str; 64] = [
+    "00110101", "000111", "0111", "1000", "1011", "1100", "1110", "1111", "10011", "10100",
+    "00111", "01000", "001000", "000011", "110100", "110101", "101010", "101011", "0100111",
+    "0001100", "0001000", "0010111", "0000011", "0000100", "0101000", "0101011", "0010011",
+    "0100100", "0011000", "00000010", "00000011", "00011010", "00011011", "00010010", "00010011",
+    "00010100", "00010101", "00010110", "00010111", "00101000", "00101001", "00101010", "00101011",
+    "00101100", "00101101", "00000100", "00000101", "00001010", "00001011", "01010010", "01010011",
+    "01010100", "01010101", "00100100", "00100101", "01011000", "01011001", "01011010", "01011011",
+    "01001010", "01001011", "00110010", "00110011", "00110100",
+];
 
-// --- Bit-level MMR context ---
+const BLACK_TERMINATING: [&str; 64] = [
+    "0000110111",
+    "010",
+    "11",
+    "10",
+    "011",
+    "0011",
+    "0010",
+    "00011",
+    "000101",
+    "000100",
+    "0000100",
+    "0000101",
+    "0000111",
+    "00000100",
+    "00000111",
+    "000011000",
+    "0000010111",
+    "0000011000",
+    "0000001000",
+    "00001100111",
+    "00001101000",
+    "00001101100",
+    "00000110111",
+    "00000101000",
+    "00000010111",
+    "00000011000",
+    "000011001010",
+    "000011001011",
+    "000011001100",
+    "000011001101",
+    "000001101000",
+    "000001101001",
+    "000001101010",
+    "000001101011",
+    "000011010010",
+    "000011010011",
+    "000011010100",
+    "000011010101",
+    "000011010110",
+    "000011010111",
+    "000001101100",
+    "000001101101",
+    "000011011010",
+    "000011011011",
+    "000001010100",
+    "000001010101",
+    "000001010110",
+    "000001010111",
+    "000001100100",
+    "000001100101",
+    "000001010010",
+    "000001010011",
+    "000000100100",
+    "000000110111",
+    "000000111000",
+    "000000100111",
+    "000000101000",
+    "000001011000",
+    "000001011001",
+    "000000101011",
+    "000000101100",
+    "000001011010",
+    "000001100110",
+    "000001100111",
+];
 
-struct MmrCtx<'a> {
-    data: &'a [u8],
-    width: u32,
-    data_index: usize,
-    bit_index: u32,
-    word: u32,
-    consumed_bits: usize,
+const WHITE_MAKE_UP: [&str; 27] = [
+    "11011",
+    "10010",
+    "010111",
+    "0110111",
+    "00110110",
+    "00110111",
+    "01100100",
+    "01100101",
+    "01101000",
+    "01100111",
+    "011001100",
+    "011001101",
+    "011010010",
+    "011010011",
+    "011010100",
+    "011010101",
+    "011010110",
+    "011010111",
+    "011011000",
+    "011011001",
+    "011011010",
+    "011011011",
+    "010011000",
+    "010011001",
+    "010011010",
+    "011000",
+    "010011011",
+];
+
+const BLACK_MAKE_UP: [&str; 27] = [
+    "0000001111",
+    "000011001000",
+    "000011001001",
+    "000001011011",
+    "000000110011",
+    "000000110100",
+    "000000110101",
+    "0000001101100",
+    "0000001101101",
+    "0000001001010",
+    "0000001001011",
+    "0000001001100",
+    "0000001001101",
+    "0000001110010",
+    "0000001110011",
+    "0000001110100",
+    "0000001110101",
+    "0000001110110",
+    "0000001110111",
+    "0000001010010",
+    "0000001010011",
+    "0000001010100",
+    "0000001010101",
+    "0000001011010",
+    "0000001011011",
+    "0000001100100",
+    "0000001100101",
+];
+
+const SHARED_MAKE_UP: [&str; 13] = [
+    "00000001000",
+    "00000001100",
+    "00000001101",
+    "000000010010",
+    "000000010011",
+    "000000010100",
+    "000000010101",
+    "000000010110",
+    "000000010111",
+    "000000011100",
+    "000000011101",
+    "000000011110",
+    "000000011111",
+];
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Pass,
+    Horizontal,
+    Vertical { b1_to_a1: i8 },
+    Extension,
 }
 
-impl<'a> MmrCtx<'a> {
-    fn new(width: u32, data: &'a [u8]) -> Self {
-        let mut ctx = MmrCtx {
-            data,
-            width,
-            data_index: 0,
-            bit_index: 32,
-            word: 0,
-            consumed_bits: 0,
-        };
-        while ctx.bit_index >= 8 && ctx.data_index < ctx.data.len() {
-            ctx.bit_index -= 8;
-            ctx.word |= (ctx.data[ctx.data_index] as u32) << ctx.bit_index;
-            ctx.data_index += 1;
+const MODES: [(&str, Mode); 10] = [
+    ("0001", Mode::Pass),
+    ("001", Mode::Horizontal),
+    ("1", Mode::Vertical { b1_to_a1: 0 }),
+    ("011", Mode::Vertical { b1_to_a1: 1 }),
+    ("000011", Mode::Vertical { b1_to_a1: 2 }),
+    ("0000011", Mode::Vertical { b1_to_a1: 3 }),
+    ("010", Mode::Vertical { b1_to_a1: -1 }),
+    ("000010", Mode::Vertical { b1_to_a1: -2 }),
+    ("0000010", Mode::Vertical { b1_to_a1: -3 }),
+    ("0000001", Mode::Extension),
+];
+
+const END_OF_FACSIMILE_BLOCK: u32 = 0b0000_0000_0001_0000_0000_0001;
+const EOFB_BITS: usize = 24;
+
+const TREE_NODES: usize = 160;
+const LEAF: u16 = 0x8000;
+
+struct CodeTree {
+    nodes: [[u16; 2]; TREE_NODES],
+    used: usize,
+}
+
+impl CodeTree {
+    const fn new() -> Self {
+        CodeTree {
+            nodes: [[0; 2]; TREE_NODES],
+            used: 1,
         }
-        ctx
     }
 
-    fn consume(&mut self, n: u32) {
-        self.consumed_bits += n as usize;
-        let max = self.data.len() * 8;
-        if self.consumed_bits > max {
-            self.consumed_bits = max;
+    const fn insert(mut self, code: &str, value: u16) -> Self {
+        assert!(value < LEAF);
+        let bits = code.as_bytes();
+        let mut node = 0;
+        let mut i = 0;
+        while i < bits.len() {
+            assert!(bits[i] == b'0' || bits[i] == b'1');
+            let bit = (bits[i] - b'0') as usize;
+            let next = self.nodes[node][bit];
+            assert!(next & LEAF == 0, "a code word is a prefix of another");
+            if i + 1 == bits.len() {
+                assert!(next == 0, "a code word is a prefix of another");
+                self.nodes[node][bit] = LEAF | value;
+            } else if next == 0 {
+                assert!(self.used < TREE_NODES, "TREE_NODES is too small");
+                self.nodes[node][bit] = self.used as u16;
+                node = self.used;
+                self.used += 1;
+            } else {
+                node = next as usize;
+            }
+            i += 1;
         }
-        self.word <<= n;
-        self.bit_index += n;
-        while self.bit_index >= 8 && self.data_index < self.data.len() {
-            self.bit_index -= 8;
-            self.word |= (self.data[self.data_index] as u32) << self.bit_index;
-            self.data_index += 1;
+        self
+    }
+
+    const fn runs(terminating: &[&str; 64], make_up: &[&str; 27]) -> Self {
+        let mut tree = CodeTree::new();
+        let mut i = 0;
+        while i < terminating.len() {
+            tree = tree.insert(terminating[i], i as u16);
+            i += 1;
+        }
+        i = 0;
+        while i < make_up.len() {
+            tree = tree.insert(make_up[i], 64 * (i as u16 + 1));
+            i += 1;
+        }
+        i = 0;
+        while i < SHARED_MAKE_UP.len() {
+            tree = tree.insert(SHARED_MAKE_UP[i], 1792 + 64 * i as u16);
+            i += 1;
+        }
+        tree
+    }
+
+    const fn modes() -> Self {
+        let mut tree = CodeTree::new();
+        let mut i = 0;
+        while i < MODES.len() {
+            tree = tree.insert(MODES[i].0, i as u16);
+            i += 1;
+        }
+        tree
+    }
+}
+
+static WHITE_RUNS: CodeTree = CodeTree::runs(&WHITE_TERMINATING, &WHITE_MAKE_UP);
+static BLACK_RUNS: CodeTree = CodeTree::runs(&BLACK_TERMINATING, &BLACK_MAKE_UP);
+static MODE_CODES: CodeTree = CodeTree::modes();
+
+enum Eofb {
+    Present,
+    DataEndsWithin,
+    Absent,
+}
+
+enum Line {
+    Complete,
+    DataEnded,
+}
+
+struct MmrBits<'a> {
+    data: &'a [u8],
+    byte: usize,
+    bit_in_byte: usize,
+}
+
+impl<'a> MmrBits<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        MmrBits {
+            data,
+            byte: 0,
+            bit_in_byte: 0,
+        }
+    }
+
+    fn bit_at(&self, ahead: usize) -> Option<usize> {
+        let bit = self.bit_in_byte + ahead;
+        let byte = *self.data.get(self.byte.checked_add(bit / 8)?)?;
+        Some(usize::from((byte >> (7 - bit % 8)) & 1))
+    }
+
+    fn skip(&mut self, bits: usize) {
+        let bit = self.bit_in_byte + bits;
+        self.byte += bit / 8;
+        self.bit_in_byte = bit % 8;
+    }
+
+    fn skip_to_end(&mut self) {
+        self.byte = self.data.len();
+        self.bit_in_byte = 0;
+    }
+
+    fn bit(&mut self) -> Option<usize> {
+        let bit = self.bit_at(0)?;
+        self.skip(1);
+        Some(bit)
+    }
+
+    fn code(&mut self, tree: &CodeTree, invalid: &str) -> Result<Option<u16>> {
+        let mut node = 0;
+        loop {
+            let Some(bit) = self.bit() else {
+                return Ok(None);
+            };
+            let next = tree.nodes[node][bit];
+            if next & LEAF != 0 {
+                return Ok(Some(next & !LEAF));
+            }
+            if next == 0 {
+                return Err(Jbig2Error::InvalidData(invalid.into()));
+            }
+            node = next as usize;
+        }
+    }
+
+    fn eofb(&self) -> Eofb {
+        let mut bits = 0u32;
+        let mut available = 0;
+        while available < EOFB_BITS {
+            let Some(bit) = self.bit_at(available) else {
+                break;
+            };
+            bits = bits << 1 | bit as u32;
+            available += 1;
+        }
+        if bits != END_OF_FACSIMILE_BLOCK >> (EOFB_BITS - available) {
+            Eofb::Absent
+        } else if available == EOFB_BITS {
+            Eofb::Present
+        } else {
+            Eofb::DataEndsWithin
         }
     }
 
     fn consumed_bytes(&self) -> usize {
-        self.consumed_bits.div_ceil(8)
+        self.byte + self.bit_in_byte.div_ceil(8)
     }
 }
 
-// --- Lookup table node ---
-
-#[derive(Clone, Copy)]
-struct MmrNode {
-    val: i16,
-    n_bits: i16,
-}
-
-const ERROR: i16 = -1;
-const ZEROES: i16 = -2;
-const UNCOMPRESSED: i16 = -3;
-
-// --- Lookup table decoding ---
-
-fn get_code(mmr: &mut MmrCtx, table: &[MmrNode], initial_bits: u32) -> i16 {
-    let table_ix = (mmr.word >> (32 - initial_bits)) as usize;
-    if table_ix >= table.len() {
-        return ERROR;
-    }
-    let mut val = table[table_ix].val;
-    let mut n_bits = table[table_ix].n_bits as u32;
-
-    if n_bits > initial_bits {
-        // Multi-level lookup
-        let mask = (1u32 << (32 - initial_bits)) - 1;
-        let remaining = (mmr.word & mask) >> (32 - n_bits);
-        let sub_ix = val as usize + remaining as usize;
-        if sub_ix >= table.len() {
-            return ERROR;
-        }
-        val = table[sub_ix].val;
-        n_bits = initial_bits + table[sub_ix].n_bits as u32;
-    }
-
-    mmr.consume(n_bits);
-    val
-}
-
-fn get_run(mmr: &mut MmrCtx, table: &[MmrNode], initial_bits: u32) -> Result<u32> {
-    let mut total = 0u32;
+fn run_length(bits: &mut MmrBits, tree: &CodeTree) -> Result<Option<i64>> {
+    let mut length = 0i64;
     loop {
-        let val = get_code(mmr, table, initial_bits);
-        if val == ERROR || val == UNCOMPRESSED || val == ZEROES {
-            return Err(Jbig2Error::InvalidData("invalid MMR run code".into()));
-        }
-        total += val as u32;
-        if val < 64 {
-            break;
+        let Some(part) = bits.code(tree, "invalid MMR run code")? else {
+            return Ok(None);
+        };
+        length += i64::from(part);
+        if part < 64 {
+            return Ok(Some(length));
         }
     }
-    Ok(total)
 }
 
-// --- Bit manipulation helpers ---
-
-fn getbit(line: &[u8], x: u32) -> u8 {
-    let byte_idx = (x >> 3) as usize;
-    if byte_idx >= line.len() {
-        return 0;
+fn change_at(changes: &mut Vec<u32>, x: i64, width: i64) {
+    if x < width {
+        changes.push(x as u32);
     }
-    (line[byte_idx] >> (7 - (x & 7))) & 1
 }
 
-fn find_changing_element(line: Option<&[u8]>, x: u32, w: u32) -> u32 {
-    let line = match line {
-        Some(l) => l,
-        None => return w,
-    };
+fn invalid(what: &str) -> Jbig2Error {
+    Jbig2Error::InvalidData(alloc::format!("MMR {what}"))
+}
 
-    let (a, mut x) = if x == MINUS1 {
-        (0u8, 0u32)
-    } else if x < w {
-        let a = getbit(line, x);
-        (a, x + 1)
-    } else {
-        return x;
-    };
-
-    while x < w {
-        if getbit(line, x) != a {
-            return x;
+fn decode_line(
+    bits: &mut MmrBits,
+    reference: &[u32],
+    coding: &mut Vec<u32>,
+    width: u32,
+) -> Result<Line> {
+    coding.clear();
+    let width = i64::from(width);
+    let mut a0 = -1i64;
+    let mut a0_black = false;
+    let mut right_of_a0 = 0;
+    while a0 < width {
+        while right_of_a0 < reference.len() && i64::from(reference[right_of_a0]) <= a0 {
+            right_of_a0 += 1;
         }
+        let mut b1_index = right_of_a0;
+        if b1_index % 2 != usize::from(a0_black) {
+            b1_index += 1;
+        }
+        let at = |i: usize| reference.get(i).map_or(width, |&x| i64::from(x));
+        let (b1, b2) = (at(b1_index), at(b1_index + 1));
+
+        let Some(mode) = bits.code(&MODE_CODES, "invalid MMR mode code")? else {
+            return Ok(Line::DataEnded);
+        };
+        match MODES[usize::from(mode)].1 {
+            Mode::Pass => {
+                if b2 >= width {
+                    return Err(invalid("pass mode with b2 at the end of the line"));
+                }
+                a0 = b2;
+            }
+            Mode::Vertical { b1_to_a1 } => {
+                let a1 = b1 + i64::from(b1_to_a1);
+                if a1 <= a0 {
+                    return Err(invalid("vertical mode a1 not right of a0"));
+                }
+                if a1 > width {
+                    return Err(invalid("vertical mode a1 outside the line"));
+                }
+                change_at(coding, a1, width);
+                a0 = a1;
+                a0_black = !a0_black;
+            }
+            Mode::Horizontal => {
+                let (first, second) = if a0_black {
+                    (&BLACK_RUNS, &WHITE_RUNS)
+                } else {
+                    (&WHITE_RUNS, &BLACK_RUNS)
+                };
+                let Some(a0a1) = run_length(bits, first)? else {
+                    return Ok(Line::DataEnded);
+                };
+                let Some(a1a2) = run_length(bits, second)? else {
+                    return Ok(Line::DataEnded);
+                };
+                let a1 = a0.max(0) + a0a1;
+                let a2 = a1 + a1a2;
+                if a1 <= a0 || (a2 == a1 && a1 < width) {
+                    return Err(invalid("horizontal mode run of length 0"));
+                }
+                if a2 > width {
+                    return Err(invalid("horizontal mode run outside the line"));
+                }
+                change_at(coding, a1, width);
+                change_at(coding, a2, width);
+                a0 = a2;
+            }
+            Mode::Extension => {
+                return Err(Jbig2Error::InvalidData(
+                    "MMR extension code, which T.88 6.2.6 does not allow".into(),
+                ));
+            }
+        }
+    }
+    Ok(Line::Complete)
+}
+
+fn fill_black(row: &mut [u8], from: usize, to: usize) {
+    let mut x = from;
+    while x < to && x % 8 != 0 {
+        row[x / 8] |= 0x80 >> (x % 8);
         x += 1;
     }
-    w
-}
-
-fn find_changing_element_of_color(line: Option<&[u8]>, x: u32, w: u32, color: u8) -> u32 {
-    if line.is_none() {
-        return w;
+    while x + 8 <= to {
+        row[x / 8] = 0xFF;
+        x += 8;
     }
-    let mut pos = find_changing_element(line, x, w);
-    if pos < w && getbit(line.unwrap(), pos) != color {
-        pos = find_changing_element(line, pos, w);
-    }
-    pos
-}
-
-const LM: [u8; 8] = [0xFF, 0x7F, 0x3F, 0x1F, 0x0F, 0x07, 0x03, 0x01];
-const RM: [u8; 8] = [0x00, 0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE];
-
-fn set_bits(line: &mut [u8], x0: u32, x1: u32) {
-    if x0 >= x1 {
-        return;
-    }
-    let a0 = (x0 >> 3) as usize;
-    let a1 = (x1 >> 3) as usize;
-    let b0 = (x0 & 7) as usize;
-    let b1 = (x1 & 7) as usize;
-
-    if a0 == a1 {
-        if a0 < line.len() {
-            line[a0] |= LM[b0] & RM[b1];
-        }
-    } else {
-        if a0 < line.len() {
-            line[a0] |= LM[b0];
-        }
-        for a in (a0 + 1)..a1.min(line.len()) {
-            line[a] = 0xFF;
-        }
-        if b1 != 0 && a1 < line.len() {
-            line[a1] |= RM[b1];
-        }
+    while x < to {
+        row[x / 8] |= 0x80 >> (x % 8);
+        x += 1;
     }
 }
 
-// --- 2D line decoder ---
-
-fn decode_mmr_line(mmr: &mut MmrCtx, ref_line: Option<&[u8]>, dst: &mut [u8]) -> Result<bool> {
-    let width = mmr.width;
-    let mut a0: u32 = MINUS1;
-    let mut c: u8 = 0; // 0=white, 1=black
-    let mut eofb = false;
-
-    loop {
-        if a0 != MINUS1 && a0 >= width {
-            break;
-        }
-
-        let word = mmr.word;
-
-        // Check for various 2D mode codes
-        if (word >> 29) == 0b001 {
-            // Horizontal mode
-            mmr.consume(3);
-            if a0 == MINUS1 {
-                a0 = 0;
-            }
-
-            if c == 0 {
-                let white_run = get_run(mmr, &WHITE_TABLE, 8)?;
-                let black_run = get_run(mmr, &BLACK_TABLE, 7)?;
-                let a1 = (a0 + white_run).min(width);
-                let a2 = (a1 + black_run).min(width);
-                set_bits(dst, a1, a2);
-                a0 = a2;
-            } else {
-                let black_run = get_run(mmr, &BLACK_TABLE, 7)?;
-                let white_run = get_run(mmr, &WHITE_TABLE, 8)?;
-                let a1 = (a0 + black_run).min(width);
-                let a2 = (a1 + white_run).min(width);
-                set_bits(dst, a0, a1);
-                a0 = a2;
-            }
-        } else if (word >> 28) == 0b0001 {
-            // Pass mode
-            mmr.consume(4);
-            if a0 == MINUS1 {
-                a0 = 0;
-            }
-            let b1 = find_changing_element_of_color(ref_line, a0, width, 1 - c);
-            let b2 = find_changing_element(ref_line, b1, width);
-            if c == 1 {
-                set_bits(dst, a0, b2);
-            }
-            a0 = b2;
-        } else if (word >> 31) == 1 {
-            // V(0)
-            mmr.consume(1);
-            if a0 == MINUS1 {
-                a0 = 0;
-            }
-            let b1 = find_changing_element_of_color(ref_line, a0, width, 1 - c);
-            if c == 1 {
-                set_bits(dst, a0, b1);
-            }
-            a0 = b1;
-            c = 1 - c;
-        } else if (word >> 29) == 0b011 {
-            // VR(1)
-            mmr.consume(3);
-            if a0 == MINUS1 {
-                a0 = 0;
-            }
-            let b1 = find_changing_element_of_color(ref_line, a0, width, 1 - c);
-            let b1 = (b1 + 1).min(width);
-            if c == 1 {
-                set_bits(dst, a0, b1);
-            }
-            a0 = b1;
-            c = 1 - c;
-        } else if (word >> 26) == 0b000011 {
-            // VR(2)
-            mmr.consume(6);
-            if a0 == MINUS1 {
-                a0 = 0;
-            }
-            let b1 = find_changing_element_of_color(ref_line, a0, width, 1 - c);
-            let b1 = (b1 + 2).min(width);
-            if c == 1 {
-                set_bits(dst, a0, b1);
-            }
-            a0 = b1;
-            c = 1 - c;
-        } else if (word >> 25) == 0b0000011 {
-            // VR(3)
-            mmr.consume(7);
-            if a0 == MINUS1 {
-                a0 = 0;
-            }
-            let b1 = find_changing_element_of_color(ref_line, a0, width, 1 - c);
-            let b1 = (b1 + 3).min(width);
-            if c == 1 {
-                set_bits(dst, a0, b1);
-            }
-            a0 = b1;
-            c = 1 - c;
-        } else if (word >> 29) == 0b010 {
-            // VL(1)
-            mmr.consume(3);
-            if a0 == MINUS1 {
-                a0 = 0;
-            }
-            let b1 = find_changing_element_of_color(ref_line, a0, width, 1 - c);
-            let b1 = b1.saturating_sub(1);
-            if c == 1 && b1 > a0 {
-                set_bits(dst, a0, b1);
-            }
-            a0 = b1;
-            c = 1 - c;
-        } else if (word >> 26) == 0b000010 {
-            // VL(2)
-            mmr.consume(6);
-            if a0 == MINUS1 {
-                a0 = 0;
-            }
-            let b1 = find_changing_element_of_color(ref_line, a0, width, 1 - c);
-            let b1 = b1.saturating_sub(2);
-            if c == 1 && b1 > a0 {
-                set_bits(dst, a0, b1);
-            }
-            a0 = b1;
-            c = 1 - c;
-        } else if (word >> 25) == 0b0000010 {
-            // VL(3)
-            mmr.consume(7);
-            if a0 == MINUS1 {
-                a0 = 0;
-            }
-            let b1 = find_changing_element_of_color(ref_line, a0, width, 1 - c);
-            let b1 = b1.saturating_sub(3);
-            if c == 1 && b1 > a0 {
-                set_bits(dst, a0, b1);
-            }
-            a0 = b1;
-            c = 1 - c;
-        } else if (word >> 8) == 0x001001 {
-            // EOFB (24 bits)
-            mmr.consume(24);
-            eofb = true;
-            break;
-        } else {
-            // Unknown code — stop
-            break;
-        }
+fn write_row(row: &mut [u8], changes: &[u32], width: u32) {
+    row.fill(0);
+    for black in changes.chunks(2) {
+        let to = black.get(1).copied().unwrap_or(width);
+        fill_black(row, black[0] as usize, to as usize);
     }
-
-    Ok(eofb)
 }
-
-// --- Public API ---
 
 /// Decode a generic region using MMR compression.
 pub fn decode_generic_mmr(data: &[u8], image: &mut Jbig2Image) -> Result<usize> {
-    let mut mmr = MmrCtx::new(image.width, data);
-    let stride = image.stride as usize;
-
-    let mut ref_start: Option<usize> = None;
-
-    for y in 0..image.height {
-        let dst_start = (y * image.stride) as usize;
-        let dst_end = dst_start + stride;
-        // Clear line to white
-        image.data[dst_start..dst_end].fill(0);
-
-        let ref_line = ref_start.map(|s| &image.data[s..s + stride]);
-
-        // We need to decode into a separate buffer because ref_line borrows image.data
-        let mut line_buf = vec![0u8; stride];
-        if let Some(rl) = ref_line {
-            let eofb = decode_mmr_line(&mut mmr, Some(rl), &mut line_buf)?;
-            image.data[dst_start..dst_end].copy_from_slice(&line_buf);
-            if eofb {
-                // Fill remaining with white
-                for yy in (y + 1)..image.height {
-                    let s = (yy * image.stride) as usize;
-                    image.data[s..s + stride].fill(0);
-                }
+    let mut bits = MmrBits::new(data);
+    let (width, height) = (image.width, image.height);
+    let mut rows = image.data.chunks_mut((image.stride as usize).max(1));
+    let mut reference = Vec::new();
+    let mut coding = Vec::new();
+    let mut rows_done = 0;
+    while rows_done < height {
+        match bits.eofb() {
+            Eofb::Present => {
+                bits.skip(EOFB_BITS);
                 break;
             }
-        } else {
-            let eofb = decode_mmr_line(&mut mmr, None, &mut line_buf)?;
-            image.data[dst_start..dst_end].copy_from_slice(&line_buf);
-            if eofb {
+            Eofb::DataEndsWithin => {
+                bits.skip_to_end();
                 break;
             }
+            Eofb::Absent => {}
         }
-
-        ref_start = Some(dst_start);
+        if let Line::DataEnded = decode_line(&mut bits, &reference, &mut coding, width)? {
+            break;
+        }
+        if let Some(row) = rows.next() {
+            write_row(row, &coding, width);
+        }
+        core::mem::swap(&mut reference, &mut coding);
+        rows_done += 1;
     }
-
-    Ok(mmr.consumed_bytes())
+    if rows_done == height {
+        if let Eofb::Present = bits.eofb() {
+            bits.skip(EOFB_BITS);
+        }
+    } else {
+        rows.for_each(|row| row.fill(0));
+    }
+    Ok(bits.consumed_bytes())
 }
 
 /// Decode halftone region using MMR (returns consumed bytes).
 pub fn decode_halftone_mmr(data: &[u8], image: &mut Jbig2Image) -> Result<usize> {
     decode_generic_mmr(data, image)
 }
-
-// =============================================================================
-// White and Black Run-Length Huffman Tables
-// =============================================================================
-// These are the standard CCITT T.6 (Group 4) tables.
-
-macro_rules! mn {
-    ($v:expr, $n:expr) => {
-        MmrNode {
-            val: $v,
-            n_bits: $n,
-        }
-    };
-}
-
-#[rustfmt::skip]
-static WHITE_TABLE: [MmrNode; 472] = [
-    mn!(256,12), mn!(272,12), mn!(29,8), mn!(30,8), mn!(45,8), mn!(46,8), mn!(22,7), mn!(22,7),
-    mn!(23,7), mn!(23,7), mn!(47,8), mn!(48,8), mn!(13,6), mn!(13,6), mn!(13,6), mn!(13,6),
-    mn!(20,7), mn!(20,7), mn!(33,8), mn!(34,8), mn!(35,8), mn!(36,8), mn!(37,8), mn!(38,8),
-    mn!(19,7), mn!(19,7), mn!(31,8), mn!(32,8), mn!(1,6), mn!(1,6), mn!(1,6), mn!(1,6),
-    mn!(12,6), mn!(12,6), mn!(12,6), mn!(12,6), mn!(53,8), mn!(54,8), mn!(26,7), mn!(26,7),
-    mn!(39,8), mn!(40,8), mn!(41,8), mn!(42,8), mn!(43,8), mn!(44,8), mn!(21,7), mn!(21,7),
-    mn!(28,7), mn!(28,7), mn!(61,8), mn!(62,8), mn!(63,8), mn!(0,8), mn!(320,8), mn!(384,8),
-    mn!(10,5), mn!(10,5), mn!(10,5), mn!(10,5), mn!(10,5), mn!(10,5), mn!(10,5), mn!(10,5),
-    mn!(11,5), mn!(11,5), mn!(11,5), mn!(11,5), mn!(11,5), mn!(11,5), mn!(11,5), mn!(11,5),
-    mn!(27,7), mn!(27,7), mn!(59,8), mn!(60,8), mn!(288,9), mn!(290,9), mn!(18,7), mn!(18,7),
-    mn!(24,7), mn!(24,7), mn!(49,8), mn!(50,8), mn!(51,8), mn!(52,8), mn!(25,7), mn!(25,7),
-    mn!(55,8), mn!(56,8), mn!(57,8), mn!(58,8), mn!(192,6), mn!(192,6), mn!(192,6), mn!(192,6),
-    mn!(1664,6), mn!(1664,6), mn!(1664,6), mn!(1664,6), mn!(448,8), mn!(512,8), mn!(292,9), mn!(640,8),
-    mn!(576,8), mn!(294,9), mn!(296,9), mn!(298,9), mn!(300,9), mn!(302,9), mn!(256,7), mn!(256,7),
-    mn!(2,4), mn!(2,4), mn!(2,4), mn!(2,4), mn!(2,4), mn!(2,4), mn!(2,4), mn!(2,4),
-    mn!(2,4), mn!(2,4), mn!(2,4), mn!(2,4), mn!(2,4), mn!(2,4), mn!(2,4), mn!(2,4),
-    mn!(3,4), mn!(3,4), mn!(3,4), mn!(3,4), mn!(3,4), mn!(3,4), mn!(3,4), mn!(3,4),
-    mn!(3,4), mn!(3,4), mn!(3,4), mn!(3,4), mn!(3,4), mn!(3,4), mn!(3,4), mn!(3,4),
-    mn!(128,5), mn!(128,5), mn!(128,5), mn!(128,5), mn!(128,5), mn!(128,5), mn!(128,5), mn!(128,5),
-    mn!(8,5), mn!(8,5), mn!(8,5), mn!(8,5), mn!(8,5), mn!(8,5), mn!(8,5), mn!(8,5),
-    mn!(9,5), mn!(9,5), mn!(9,5), mn!(9,5), mn!(9,5), mn!(9,5), mn!(9,5), mn!(9,5),
-    mn!(16,6), mn!(16,6), mn!(16,6), mn!(16,6), mn!(17,6), mn!(17,6), mn!(17,6), mn!(17,6),
-    mn!(4,4), mn!(4,4), mn!(4,4), mn!(4,4), mn!(4,4), mn!(4,4), mn!(4,4), mn!(4,4),
-    mn!(4,4), mn!(4,4), mn!(4,4), mn!(4,4), mn!(4,4), mn!(4,4), mn!(4,4), mn!(4,4),
-    mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4),
-    mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4),
-    mn!(14,6), mn!(14,6), mn!(14,6), mn!(14,6), mn!(15,6), mn!(15,6), mn!(15,6), mn!(15,6),
-    mn!(64,5), mn!(64,5), mn!(64,5), mn!(64,5), mn!(64,5), mn!(64,5), mn!(64,5), mn!(64,5),
-    mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4),
-    mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4),
-    mn!(7,4), mn!(7,4), mn!(7,4), mn!(7,4), mn!(7,4), mn!(7,4), mn!(7,4), mn!(7,4),
-    mn!(7,4), mn!(7,4), mn!(7,4), mn!(7,4), mn!(7,4), mn!(7,4), mn!(7,4), mn!(7,4),
-    // Extended entries (subtable for codes > 8 bits)
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3),
-    mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3),
-    mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3),
-    mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3), mn!(-2,3),
-    mn!(-3,4), mn!(-3,4), mn!(-3,4), mn!(-3,4), mn!(-3,4), mn!(-3,4), mn!(-3,4), mn!(-3,4),
-    mn!(-3,4), mn!(-3,4), mn!(-3,4), mn!(-3,4), mn!(-3,4), mn!(-3,4), mn!(-3,4), mn!(-3,4),
-    mn!(304,9), mn!(304,9), mn!(304,9), mn!(304,9), mn!(304,9), mn!(304,9), mn!(304,9), mn!(304,9),
-    mn!(306,9), mn!(306,9), mn!(306,9), mn!(306,9), mn!(306,9), mn!(306,9), mn!(306,9), mn!(306,9),
-    mn!(308,9), mn!(308,9), mn!(308,9), mn!(308,9), mn!(308,9), mn!(308,9), mn!(308,9), mn!(308,9),
-    mn!(310,9), mn!(310,9), mn!(310,9), mn!(310,9), mn!(310,9), mn!(310,9), mn!(310,9), mn!(310,9),
-    // makeup codes (10-13 bit codes stored in subtable)
-    mn!(352,12), mn!(390,12), mn!(416,12), mn!(418,12), mn!(414,12), mn!(412,12), mn!(410,12), mn!(408,12),
-    mn!(406,12), mn!(404,12), mn!(402,12), mn!(400,12), mn!(398,12), mn!(396,12), mn!(394,12), mn!(392,12),
-    mn!(1792,12), mn!(1856,12), mn!(1920,12), mn!(-1,0), mn!(1600,12), mn!(1536,12), mn!(1472,12), mn!(1408,12),
-    mn!(1344,12), mn!(1280,12), mn!(1216,12), mn!(1152,12), mn!(1088,12), mn!(1024,12), mn!(960,12), mn!(896,12),
-    mn!(1728,11), mn!(1728,11), mn!(704,11), mn!(704,11), mn!(768,11), mn!(768,11), mn!(832,11), mn!(832,11),
-    // additional entries
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-];
-
-#[rustfmt::skip]
-static BLACK_TABLE: [MmrNode; 256] = [
-    mn!(128,12), mn!(160,13), mn!(224,12), mn!(256,12), mn!(10,7), mn!(11,7), mn!(288,12), mn!(12,7),
-    mn!(9,6), mn!(9,6), mn!(8,6), mn!(8,6), mn!(7,5), mn!(7,5), mn!(7,5), mn!(7,5),
-    mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4), mn!(6,4),
-    mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4), mn!(5,4),
-    mn!(1,3), mn!(1,3), mn!(1,3), mn!(1,3), mn!(1,3), mn!(1,3), mn!(1,3), mn!(1,3),
-    mn!(1,3), mn!(1,3), mn!(1,3), mn!(1,3), mn!(1,3), mn!(1,3), mn!(1,3), mn!(1,3),
-    mn!(4,3), mn!(4,3), mn!(4,3), mn!(4,3), mn!(4,3), mn!(4,3), mn!(4,3), mn!(4,3),
-    mn!(4,3), mn!(4,3), mn!(4,3), mn!(4,3), mn!(4,3), mn!(4,3), mn!(4,3), mn!(4,3),
-    mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2),
-    mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2),
-    mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2),
-    mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2), mn!(3,2),
-    mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2),
-    mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2),
-    mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2),
-    mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2), mn!(2,2),
-    // Extended/subtable entries for longer codes
-    mn!(13,11), mn!(13,11), mn!(23,12), mn!(54,12), mn!(55,12), mn!(56,12), mn!(57,12), mn!(58,12),
-    mn!(59,12), mn!(60,12), mn!(320,12), mn!(384,12), mn!(448,12), mn!(17,12), mn!(18,12), mn!(19,12),
-    mn!(20,12), mn!(21,12), mn!(22,12), mn!(23,12), mn!(24,12), mn!(25,12), mn!(26,12), mn!(27,12),
-    mn!(28,12), mn!(29,12), mn!(30,12), mn!(31,12), mn!(32,12), mn!(33,12), mn!(34,12), mn!(35,12),
-    mn!(36,12), mn!(37,12), mn!(38,12), mn!(39,12), mn!(40,12), mn!(41,12), mn!(42,12), mn!(43,12),
-    mn!(44,12), mn!(45,12), mn!(46,12), mn!(47,12), mn!(48,12), mn!(49,12), mn!(50,12), mn!(51,12),
-    mn!(52,12), mn!(53,12), mn!(-1,0), mn!(-1,0), mn!(512,12), mn!(576,12), mn!(640,12), mn!(704,12),
-    mn!(768,12), mn!(832,12), mn!(896,12), mn!(960,12), mn!(1024,12), mn!(1088,12), mn!(1152,12), mn!(1216,12),
-    mn!(1280,12), mn!(1344,12), mn!(1408,12), mn!(1472,12), mn!(1536,12), mn!(1600,12), mn!(1664,12), mn!(1728,12),
-    mn!(1792,12), mn!(1856,12), mn!(1920,12), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(14,10), mn!(14,10), mn!(14,10), mn!(14,10), mn!(15,11), mn!(15,11), mn!(16,12), mn!(0,12),
-    mn!(192,12), mn!(64,10), mn!(64,10), mn!(64,10), mn!(64,10), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-    mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0), mn!(-1,0),
-];

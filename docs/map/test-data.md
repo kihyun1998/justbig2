@@ -24,6 +24,11 @@ crate.
   pixel is black, that decoding twice or under a sufficient limit gives the
   same pixels, and that feeding it one byte at a time gives a page; none
   compares the pixels with Annex H's figures.
+- `annex_h1_mmr_generic_region_matches_its_arithmetic_twin` in
+  `src/tests/mmr.rs` finds segment 4 (MMR) and segment 11 (arithmetic) with
+  the crate's file and segment header parsers, decodes each generic region
+  straight from its data, and compares the two bitmaps
+  (`mmr-decoding.md`).
 - The tests, the bench and the Quick Start example in `src/lib.rs` read it with
   `include_bytes!`; a search for `annex-h.jbig2` finds each use.
 
