@@ -1,0 +1,48 @@
+# Test data
+
+What the tests decode, where it comes from, and how it reaches the published
+crate.
+
+## `tests/fixtures/annex-h.jbig2`
+
+- It is the datastream printed in ITU-T T.88 (08/2018) Annex H.1, "Datastream
+  example": 860 bytes, sha256
+  `72f995d9ca340913d0558ce49ea61226c6c6e423b28a63111d537455e944fdcb`.
+- Checked on 2026-12-07 against the T.88 text at `vendor/t88.pdf` (where it
+  comes from: `docs/agents/thegraph.md`): the hex listing of H.1, which starts
+  on the Recommendation's page 129, was rebuilt into bytes with
+  `pdftotext -layout`. Every offset from 0 to 859 is listed, the listing's
+  repeated rows agree with each other, and the result equals the file byte for
+  byte. The one row left out is H.1's format illustration
+  (`0023: 01 23 45 67 89 AB CD EF`), which is not part of the datastream.
+- jbig2dec carries a copy of the same bytes; it is not the source.
+- The size and black-pixel checks look at page 1, whose text region (segment 3) is Huffman-coded
+  (SBHUFF = 1) and whose pattern dictionary and halftone region (segments 5
+  and 6) the decoder skips (README, "Supported Segment Types" and
+  "Limitations"); the decoder leaves a Huffman text region blank. Read from the
+  segment headers on 2026-12-07. So the tests check the page size, that some
+  pixel is black, that decoding twice or under a sufficient limit gives the
+  same pixels, and that feeding it one byte at a time gives a page; none
+  compares the pixels with Annex H's figures.
+- The tests, the bench and the Quick Start example in `src/lib.rs` read it with
+  `include_bytes!`; a search for `annex-h.jbig2` finds each use.
+
+## In the published crate
+
+- `tests/fixtures/` is not in `Cargo.toml`'s `exclude`: the tests and the doc
+  example that read the fixture ship in the `.crate`, and without it they do
+  not compile there. Measured on 2026-12-07 with `cargo package`, unpacking the
+  `.crate` and running `cargo test` in it: with `tests/fixtures/` excluded the
+  library tests and `tests/integration.rs` fail with *couldn't read
+  `tests/fixtures/annex-h.jbig2`*; shipped, the library tests, the integration
+  tests and the doctests pass.
+- `benches/` stays excluded. Cargo then drops the `[[bench]]` entry from the
+  packaged manifest, warns *ignoring benchmark `decode` as `benches\decode.rs`
+  is not included in the published package*, and sets `autobenches = false`.
+- T.88 carries this notice on its page ii (the fourth page of
+  `vendor/t88.pdf`): "© ITU 2019 / All rights reserved. No part of this
+  publication may be reproduced, by any means whatsoever, without the prior
+  written permission of ITU." The © there is a Symbol-font glyph, which
+  `pdftotext` gives as U+F0E3.
+- On 2026-12-07 the maintainer decided, with that notice in view, to ship the
+  860 bytes in this `MIT OR Apache-2.0` repository and in the crate.

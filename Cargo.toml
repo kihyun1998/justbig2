@@ -10,7 +10,7 @@ repository = "https://github.com/kihyun1998/justbig2"
 readme = "README.md"
 keywords = ["jbig2", "image", "decoder", "pdf", "codec"]
 categories = ["encoding", "no-std", "parser-implementations"]
-exclude = ["vendor/", "tests/fixtures/", "benches/", ".github/"]
+exclude = ["vendor/", "benches/", ".github/"]
 
 [features]
 default = ["std"]

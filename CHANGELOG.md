@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A symbol count summed over a segment's referred-to dictionaries that passes `u32::MAX` is an `InvalidData` error instead of an overflow
 - Symbol dictionary or pattern slots of more than `isize::MAX` bytes, which a 32-bit target can reach, are an `InvalidData` error in the decode functions, `SymbolDict::try_new()` and `PatternDict::try_from_collective()` instead of a "capacity overflow" panic
 - A generic region segment shorter than its fixed header and adaptive template bytes is an `InvalidData` error instead of a panic
+- The published crate includes `tests/fixtures/`, so `cargo test` and the Quick Start doc example compile and pass in the unpacked package
 - A region whose x or y is above `i32::MAX` is clipped away instead of being drawn at the wrong place on a page of known height, and a region at x or y `0x8000_0000` no longer panics in a debug build; a striped page of unknown height still grows to hold the region. `Jbig2Image::compose()` no longer panics at any offset
 - A halftone pattern whose grid position is beyond the `i32` range is clipped instead of wrapping to another place
 - The README no longer lists pattern dictionary, halftone, refinement, code table and intermediate text region segments as supported: the decoder skips them
