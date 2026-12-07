@@ -1,4 +1,5 @@
-use crate::arith::ArithState;
+use super::arith::MqEncoder;
+use crate::arith::{ArithCx, ArithState};
 use crate::arith_iaid::ArithIaidCtx;
 
 const TEST_STREAM: &[u8] = &[
@@ -61,4 +62,42 @@ fn codelen_zero() {
     let mut ctx = ArithIaidCtx::new(0).unwrap();
     let id = ctx.decode(&mut as_).unwrap();
     assert_eq!(id, 0);
+}
+
+#[test]
+fn decodes_the_t88_a3_example() {
+    let mut encoder = MqEncoder::new();
+    let mut contexts = [0 as ArithCx; 8];
+    for (cx, d) in [(1, 0), (2, 1), (5, 0)] {
+        encoder.encode(&mut contexts[cx], d);
+    }
+    let data = encoder.flush();
+    let mut state = ArithState::new(&data).unwrap();
+    assert_eq!(ArithIaidCtx::new(3).unwrap().decode(&mut state).unwrap(), 2);
+}
+
+#[test]
+fn decodes_every_symbol_id_of_a_code_length() {
+    let codelen = 7;
+    let ids: Vec<u32> = (0..128)
+        .chain((0..128).rev())
+        .chain([0, 127, 64, 63])
+        .collect();
+    let mut encoder = MqEncoder::new();
+    let mut contexts = [0 as ArithCx; 128];
+    for &id in &ids {
+        let mut prev = 1usize;
+        for i in (0..codelen).rev() {
+            let d = ((id >> i) & 1) as u8;
+            encoder.encode(&mut contexts[prev], d);
+            prev = (prev << 1) | usize::from(d);
+        }
+    }
+    let data = encoder.flush();
+
+    let mut state = ArithState::new(&data).unwrap();
+    let mut ctx = ArithIaidCtx::new(codelen as u8).unwrap();
+    for (i, &id) in ids.iter().enumerate() {
+        assert_eq!(ctx.decode(&mut state).unwrap(), id, "symbol {i}");
+    }
 }

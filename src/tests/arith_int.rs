@@ -1,9 +1,6 @@
-use crate::arith::ArithState;
+use super::arith::MqEncoder;
+use crate::arith::{ArithCx, ArithState};
 use crate::arith_int::ArithIntCtx;
-
-/// Helper: encode a known integer sequence using the arithmetic coder is hard,
-/// so we test the decoder structurally — init, decode from known stream,
-/// verify no errors and reasonable output.
 
 const TEST_STREAM: &[u8] = &[
     0x84, 0xC7, 0x3B, 0xFC, 0xE1, 0xA1, 0x43, 0x04, 0x02, 0x20, 0x00, 0x00, 0x41, 0x0D, 0xBB, 0x86,
@@ -55,4 +52,133 @@ fn fresh_context_is_zeroed() {
     let ctx2 = ArithIntCtx::new();
     // Two fresh contexts should produce same results
     let _ = (ctx, ctx2);
+}
+
+fn encode_bit(encoder: &mut MqEncoder, contexts: &mut [ArithCx; 512], prev: &mut usize, d: u8) {
+    encoder.encode(&mut contexts[*prev], d);
+    *prev = if *prev < 256 {
+        (*prev << 1) | usize::from(d)
+    } else {
+        (((*prev << 1) | usize::from(d)) & 511) | 256
+    };
+}
+
+fn encode_sv(encoder: &mut MqEncoder, contexts: &mut [ArithCx; 512], s: u8, v: u64) {
+    let (prefix, bits, offset): (&[u8], u32, u64) = match v {
+        0..=3 => (&[0], 2, 0),
+        4..=19 => (&[1, 0], 4, 4),
+        20..=83 => (&[1, 1, 0], 6, 20),
+        84..=339 => (&[1, 1, 1, 0], 8, 84),
+        340..=4435 => (&[1, 1, 1, 1, 0], 12, 340),
+        _ => (&[1, 1, 1, 1, 1], 32, 4436),
+    };
+    let mut prev = 1;
+    encode_bit(encoder, contexts, &mut prev, s);
+    for &d in prefix {
+        encode_bit(encoder, contexts, &mut prev, d);
+    }
+    for i in (0..bits).rev() {
+        encode_bit(
+            encoder,
+            contexts,
+            &mut prev,
+            (((v - offset) >> i) & 1) as u8,
+        );
+    }
+}
+
+fn encode_value(encoder: &mut MqEncoder, contexts: &mut [ArithCx; 512], value: Option<i32>) {
+    match value {
+        None => encode_sv(encoder, contexts, 1, 0),
+        Some(v) if v < 0 => encode_sv(encoder, contexts, 1, u64::from(v.unsigned_abs())),
+        Some(v) => encode_sv(encoder, contexts, 0, v as u64),
+    }
+}
+
+#[test]
+fn decodes_the_t88_a2_iadw_example() {
+    let mut encoder = MqEncoder::new();
+    let mut contexts = [0 as ArithCx; 512];
+    for (cx, d) in [(1, 0), (2, 1), (5, 0), (10, 1), (21, 0), (42, 0), (84, 0)] {
+        encoder.encode(&mut contexts[cx], d);
+    }
+    let data = encoder.flush();
+    let mut state = ArithState::new(&data).unwrap();
+    assert_eq!(ArithIntCtx::new().decode(&mut state).unwrap(), Some(12));
+}
+
+#[test]
+fn decodes_every_range_of_table_a1() {
+    let values = [
+        Some(0),
+        Some(1),
+        Some(3),
+        Some(4),
+        Some(19),
+        Some(20),
+        Some(83),
+        Some(84),
+        Some(339),
+        Some(340),
+        Some(4435),
+        Some(4436),
+        Some(1_000_000),
+        Some(i32::MAX),
+        Some(-1),
+        Some(-2),
+        Some(-3),
+        Some(-4),
+        Some(-19),
+        Some(-20),
+        Some(-83),
+        Some(-84),
+        Some(-339),
+        Some(-340),
+        Some(-4435),
+        Some(-4436),
+        Some(-1_000_000),
+        Some(-i32::MAX),
+        None,
+    ];
+    let mut encoder = MqEncoder::new();
+    let mut contexts = [0 as ArithCx; 512];
+    for _ in 0..3 {
+        for &value in &values {
+            encode_value(&mut encoder, &mut contexts, value);
+        }
+    }
+    let data = encoder.flush();
+
+    let mut state = ArithState::new(&data).unwrap();
+    let mut ctx = ArithIntCtx::new();
+    for round in 0..3 {
+        for &value in &values {
+            assert_eq!(ctx.decode(&mut state).unwrap(), value, "round {round}");
+        }
+    }
+}
+
+#[test]
+fn a_value_past_i32_saturates() {
+    let cases = [
+        (0, 1u64 << 31, i32::MAX),
+        (1, 1u64 << 31, -i32::MAX),
+        (0, 4436 + 0xFFFF_FFFF, i32::MAX),
+        (1, 4436 + 0xFFFF_FFFF, -i32::MAX),
+    ];
+    for (s, v, expected) in cases {
+        let mut encoder = MqEncoder::new();
+        let mut contexts = [0 as ArithCx; 512];
+        encode_sv(&mut encoder, &mut contexts, s, v);
+        encode_sv(&mut encoder, &mut contexts, 0, 7);
+        let data = encoder.flush();
+        let mut state = ArithState::new(&data).unwrap();
+        let mut ctx = ArithIntCtx::new();
+        assert_eq!(
+            ctx.decode(&mut state).unwrap(),
+            Some(expected),
+            "S {s}, V {v}"
+        );
+        assert_eq!(ctx.decode(&mut state).unwrap(), Some(7));
+    }
 }

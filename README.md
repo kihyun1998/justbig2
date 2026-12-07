@@ -7,7 +7,7 @@ Decodes JBIG2 (ITU T.88) compressed bi-level images used in PDF documents, fax t
 ## Features
 
 - **JBIG2 decoding** — Generic and Text regions; see [Supported Segment Types](#supported-segment-types) for what is not decoded yet
-- **Arithmetic & MMR coding** — QM arithmetic decoder + CCITT Group 4
+- **Arithmetic & MMR coding** — MQ arithmetic decoder + CCITT Group 4
 - **Symbol dictionaries** — Glyph reuse across pages
 - **Streaming API** — Feed data incrementally or all at once
 - **`no_std` compatible** — Uses `alloc` only, no OS dependencies

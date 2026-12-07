@@ -1,6 +1,4 @@
-//! Arithmetic IAID (symbol ID) decoder (ITU T.88 Annex A.3).
-//!
-//! Ported from jbig2dec/jbig2_arith_iaid.c.
+//! Arithmetic IAID (symbol ID) decoder (ITU-T T.88 Annex A.3).
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -12,7 +10,7 @@ use crate::error::{Jbig2Error, Result};
 /// IAID (Index of A IDentifier) decoding context.
 pub struct ArithIaidCtx {
     sbsymcodelen: u8,
-    iaidx: Vec<ArithCx>,
+    contexts: Vec<ArithCx>,
 }
 
 impl ArithIaidCtx {
@@ -32,20 +30,17 @@ impl ArithIaidCtx {
         budget.charge(size * core::mem::size_of::<ArithCx>())?;
         Ok(ArithIaidCtx {
             sbsymcodelen,
-            iaidx: vec![0u8; size],
+            contexts: vec![0; size],
         })
     }
 
     /// Decode a symbol ID. Returns a value in [0, 2^SBSYMCODELEN).
-    pub fn decode(&mut self, as_: &mut ArithState) -> Result<u32> {
-        let mut prev: usize = 1;
-
+    pub fn decode(&mut self, state: &mut ArithState) -> Result<u32> {
+        let mut prev = 1usize;
         for _ in 0..self.sbsymcodelen {
-            let d = as_.decode(&mut self.iaidx[prev])? as usize;
-            prev = (prev << 1) | d;
+            let d = state.decode(&mut self.contexts[prev])?;
+            prev = (prev << 1) | usize::from(d);
         }
-
-        prev -= 1usize << self.sbsymcodelen;
-        Ok(prev as u32)
+        Ok((prev - (1 << self.sbsymcodelen)) as u32)
     }
 }

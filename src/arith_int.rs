@@ -1,13 +1,12 @@
-//! Arithmetic integer decoder (ITU T.88 Annex A.2).
-//!
-//! Ported from jbig2dec/jbig2_arith_int.c.
+//! Arithmetic integer decoder (ITU-T T.88 Annex A.2).
 
 use crate::arith::{ArithCx, ArithState};
 use crate::error::Result;
 
-/// Arithmetic integer decoding context (512 sub-contexts).
+/// The contexts of one arithmetic integer decoding procedure (IADH, IADW,
+/// IAEX and the others but IAID): one per value of the 9-bit PREV.
 pub struct ArithIntCtx {
-    iax: [ArithCx; 512],
+    contexts: [ArithCx; 512],
 }
 
 impl Default for ArithIntCtx {
@@ -17,73 +16,50 @@ impl Default for ArithIntCtx {
 }
 
 impl ArithIntCtx {
+    /// Contexts with every I(CX) and MPS(CX) at zero.
     pub fn new() -> Self {
-        ArithIntCtx { iax: [0u8; 512] }
+        ArithIntCtx { contexts: [0; 512] }
     }
 
     /// Decode an integer value. Returns `None` for OOB (Out of Bounds).
-    pub fn decode(&mut self, as_: &mut ArithState) -> Result<Option<i32>> {
-        let iax = &mut self.iax;
-        let mut prev: usize = 1;
-
-        // Decode sign bit S
-        let s = as_.decode(&mut iax[prev])? as usize;
-        prev = (prev << 1) | s;
-
-        // Binary tree to determine tail length and offset
-        let bit = as_.decode(&mut iax[prev])? as usize;
-        prev = (prev << 1) | bit;
-
-        let (n_tail, offset): (u8, i32) = if bit == 0 {
+    ///
+    /// A value whose magnitude does not fit in `i32` comes back as
+    /// `i32::MAX` or `-i32::MAX`.
+    pub fn decode(&mut self, state: &mut ArithState) -> Result<Option<i32>> {
+        let mut prev = 1;
+        let s = self.decode_bit(state, &mut prev)?;
+        let (bits, offset) = if self.decode_bit(state, &mut prev)? == 0 {
             (2, 0)
+        } else if self.decode_bit(state, &mut prev)? == 0 {
+            (4, 4)
+        } else if self.decode_bit(state, &mut prev)? == 0 {
+            (6, 20)
+        } else if self.decode_bit(state, &mut prev)? == 0 {
+            (8, 84)
+        } else if self.decode_bit(state, &mut prev)? == 0 {
+            (12, 340)
         } else {
-            let bit = as_.decode(&mut iax[prev])? as usize;
-            prev = (prev << 1) | bit;
-            if bit == 0 {
-                (4, 4)
-            } else {
-                let bit = as_.decode(&mut iax[prev])? as usize;
-                prev = (prev << 1) | bit;
-                if bit == 0 {
-                    (6, 20)
-                } else {
-                    let bit = as_.decode(&mut iax[prev])? as usize;
-                    prev = (prev << 1) | bit;
-                    if bit == 0 {
-                        (8, 84)
-                    } else {
-                        let bit = as_.decode(&mut iax[prev])? as usize;
-                        prev = (prev << 1) | bit;
-                        if bit == 0 {
-                            (12, 340)
-                        } else {
-                            (32, 4436)
-                        }
-                    }
-                }
-            }
+            (32, 4436)
         };
-
-        // Decode V from n_tail bits
-        let mut v: i64 = 0;
-        for _ in 0..n_tail {
-            let bit = as_.decode(&mut iax[prev])? as usize;
-            prev = ((prev << 1) & 511) | (prev & 256) | bit;
-            v = (v << 1) | bit as i64;
+        let mut v: u64 = 0;
+        for _ in 0..bits {
+            v = (v << 1) | u64::from(self.decode_bit(state, &mut prev)?);
         }
+        let v = i32::try_from(v + offset).unwrap_or(i32::MAX);
+        Ok(match (s, v) {
+            (0, v) => Some(v),
+            (_, 0) => None,
+            (_, v) => Some(-v),
+        })
+    }
 
-        // Clamp to i32 range
-        v += offset as i64;
-        let v = v.min(i32::MAX as i64) as i32;
-
-        // Apply sign
-        let v = if s != 0 { -v } else { v };
-
-        // OOB: S=1 and V=0
-        if s != 0 && v == 0 {
-            Ok(None)
+    fn decode_bit(&mut self, state: &mut ArithState, prev: &mut usize) -> Result<u8> {
+        let d = state.decode(&mut self.contexts[*prev])?;
+        *prev = if *prev < 256 {
+            (*prev << 1) | usize::from(d)
         } else {
-            Ok(Some(v))
-        }
+            (((*prev << 1) | usize::from(d)) & 511) | 256
+        };
+        Ok(d)
     }
 }
