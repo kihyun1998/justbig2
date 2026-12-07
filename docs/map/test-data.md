@@ -34,8 +34,8 @@ crate.
   (08/2018) Annex H.2, "Test sequence for arithmetic coder" (`84 C7 3B FC …
   FF AC`), followed by `00 00`. Checked on 2026-12-07 against `vendor/t88.pdf`:
   the 30 bytes equal the annex's listing. Decoding them from one context
-  gives the annex's 32 bytes of decisions (checked once on that day); no test
-  pins those 32 bytes.
+  gives the annex's 32 bytes of decisions, which
+  `decodes_the_t88_annex_h2_decisions` in `src/tests/arith.rs` checks.
 - jbig2dec carries the same bytes in `jbig2_arith.c`; it is not the source.
 
 ## In the published crate

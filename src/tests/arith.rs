@@ -29,6 +29,22 @@ fn decode_known_sequence() {
 }
 
 #[test]
+fn decodes_the_t88_annex_h2_decisions() {
+    let decisions = [
+        0x00u8, 0x02, 0x00, 0x51, 0x00, 0x00, 0x00, 0xC0, 0x03, 0x52, 0x87, 0x2A, 0xAA, 0xAA, 0xAA,
+        0xAA, 0x82, 0xC0, 0x20, 0x00, 0xFC, 0xD7, 0x9E, 0xF6, 0xBF, 0x7F, 0xED, 0x90, 0x4F, 0x46,
+        0xA3, 0xBF,
+    ];
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
+    let mut cx: ArithCx = 0;
+    let mut decoded = [0u8; 32];
+    for i in 0..256 {
+        decoded[i / 8] |= state.decode(&mut cx).unwrap() << (7 - i % 8);
+    }
+    assert_eq!(decoded, decisions);
+}
+
+#[test]
 fn context_adaptation() {
     // Context should change after decoding bits (MPS/LPS transitions)
     let mut state = ArithState::new(TEST_STREAM).unwrap();
