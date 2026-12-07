@@ -27,6 +27,17 @@ crate.
 - The tests, the bench and the Quick Start example in `src/lib.rs` read it with
   `include_bytes!`; a search for `annex-h.jbig2` finds each use.
 
+## `TEST_STREAM` in the unit tests
+
+- `src/tests/arith.rs`, `src/tests/arith_int.rs` and `src/tests/generic.rs`
+  each define `TEST_STREAM`: the 30 bytes of encoded data printed in T.88
+  (08/2018) Annex H.2, "Test sequence for arithmetic coder" (`84 C7 3B FC …
+  FF AC`), followed by `00 00`. Checked on 2026-12-07 against `vendor/t88.pdf`:
+  the 30 bytes equal the annex's listing. Decoding them from one context
+  gives the annex's 32 bytes of decisions (checked once on that day); no test
+  pins those 32 bytes.
+- jbig2dec carries the same bytes in `jbig2_arith.c`; it is not the source.
+
 ## In the published crate
 
 - `tests/fixtures/` is not in `Cargo.toml`'s `exclude`: the tests and the doc
@@ -45,4 +56,5 @@ crate.
   written permission of ITU." The © there is a Symbol-font glyph, which
   `pdftotext` gives as U+F0E3.
 - On 2026-12-07 the maintainer decided, with that notice in view, to ship the
-  860 bytes in this `MIT OR Apache-2.0` repository and in the crate.
+  860 bytes in this `MIT OR Apache-2.0` repository and in the crate, and the
+  same day extended it to Annex H.2's 30 bytes in `TEST_STREAM`.

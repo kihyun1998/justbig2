@@ -178,3 +178,5 @@ Licensed under either of
 - MIT License ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 at your option.
+
+Two pieces of test data are copied from ITU-T Recommendation T.88 (08/2018), which states "© ITU 2019 / All rights reserved. No part of this publication may be reproduced, by any means whatsoever, without the prior written permission of ITU.": `tests/fixtures/annex-h.jbig2` (the Annex H.1 datastream example) and the `TEST_STREAM` bytes in `src/tests/` (the Annex H.2 arithmetic coder test sequence). The licences above are not claimed for them.
