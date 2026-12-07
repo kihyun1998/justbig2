@@ -113,7 +113,7 @@ fn deterministic() {
     assert_eq!(img1.data, img2.data);
 }
 
-fn pack(codes: &[&str]) -> Vec<u8> {
+pub(super) fn pack(codes: &[&str]) -> Vec<u8> {
     let bits: Vec<u8> = codes
         .iter()
         .flat_map(|c| c.bytes().map(|b| b - b'0'))
@@ -350,7 +350,7 @@ fn a_run_of_length_0_after_a_run_to_the_line_end_is_allowed() {
 
 const ANNEX_H: &[u8] = include_bytes!("../../tests/fixtures/annex-h.jbig2");
 
-fn annex_h_segment_data(number: u32) -> &'static [u8] {
+pub(super) fn annex_h_segment_data(number: u32) -> &'static [u8] {
     use crate::header::FileHeader;
     use crate::segment::SegmentHeader;
 

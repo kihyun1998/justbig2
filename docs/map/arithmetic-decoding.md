@@ -66,8 +66,8 @@ from ITU-T T.88 (08/2018) Annex E.3, A.2 and A.3 in #13.
   what callers get. Held by `a_value_past_i32_saturates` in
   `src/tests/arith_int.rs`.
 - Saturating, an `InvalidData` error and a wider type are open as one decision
-  for both integer decoders, on #12. `src/huffman.rs` adds its 32-bit range
-  offsets into `i32` unchecked.
+  for both integer decoders, on #12. `src/huffman.rs` wraps a value its
+  32-bit range offsets carry past `i32` (`huffman-decoding.md`).
 
 ## The test encoder
 

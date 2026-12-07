@@ -29,6 +29,10 @@ crate.
   the crate's file and segment header parsers, decodes each generic region
   straight from its data, and compares the two bitmaps
   (`mmr-decoding.md`).
+- `annex_h1_huffman_decodes_as_the_worked_example_states` in
+  `src/tests/huffman.rs` takes segments 0, 2 and 3 through the same
+  `annex_h_segment_data` and decodes the Huffman-coded values H.1 walks
+  through (`huffman-decoding.md`).
 - The tests, the bench and the Quick Start example in `src/lib.rs` read it with
   `include_bytes!`; a search for `annex-h.jbig2` finds each use.
 

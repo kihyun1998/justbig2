@@ -1,13 +1,17 @@
-//! Huffman decoder (ITU T.88 Annex B).
-//!
-//! Ported from jbig2dec/jbig2_huffman.c and jbig2_hufftab.c.
+//! Huffman decoding (ITU-T T.88 Annex B): reading a code table segment
+//! (B.2), assigning prefix codes to a table's lines (B.3), decoding values
+//! with them (B.4), and the standard tables B.1 to B.15 (B.5).
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::error::{Jbig2Error, Result};
 
-/// A single line in a Huffman table definition.
+/// One table line (T.88 B.2): the length of its prefix code (`preflen`), the
+/// number of bits that follow the prefix (`rangelen`) and the lowest value of
+/// its range (`rangelow`). A `preflen` of 0 means the line is never used.
+/// For a lower range line `rangelow` is the highest value of its range,
+/// which decoding counts down from (B.4).
 #[derive(Debug, Clone, Copy)]
 pub struct HuffmanLine {
     pub preflen: u8,
@@ -15,559 +19,440 @@ pub struct HuffmanLine {
     pub rangelow: i32,
 }
 
-/// Huffman table parameters (template).
+/// A table's lines in the order of T.88 Figure B.1: the normal lines, then
+/// the lower range line and the upper range line, and, where `htoob` is set,
+/// the out-of-band line last.
 #[derive(Debug, Clone)]
 pub struct HuffmanParams {
     pub htoob: bool,
     pub lines: Vec<HuffmanLine>,
 }
 
-// --- Compiled table for fast lookup ---
-
-const FLAGS_ISOOB: u8 = 1;
-const FLAGS_ISLOW: u8 = 2;
-
-const LOG_TABLE_SIZE_MAX: u8 = 16;
-
-#[derive(Debug, Clone, Copy)]
-struct HuffmanEntry {
-    rangelow: i32,
-    preflen: u8,
-    rangelen: u8,
-    flags: u8,
-}
-
-/// Compiled Huffman lookup table.
+/// A table whose lines have their prefix codes assigned (T.88 B.3).
 #[derive(Debug, Clone)]
 pub struct HuffmanTable {
-    pub(crate) log_table_size: u8,
-    entries: Vec<HuffmanEntry>,
+    pub(crate) lenmax: u8,
+    lines: Vec<HuffmanLine>,
+    first_of_length: Vec<usize>,
+    lines_by_code: Vec<usize>,
+    lower_range_line: usize,
+    oob_line: Option<usize>,
 }
 
-/// Build a fast lookup table from HuffmanParams.
+/// Assign the prefix codes of a table (T.88 B.3).
+///
+/// Fails with `InvalidData` where the table has no lines, fewer lines than
+/// its lower and upper range lines (and its out-of-band line where `htoob`
+/// is set), a range length past 32 bits, or more lines of some prefix length
+/// than there are codes of that length left, so that some code would be a
+/// prefix of another.
 pub fn build_table(params: &HuffmanParams) -> Result<HuffmanTable> {
     let lines = &params.lines;
-    let n_lines = lines.len();
-
-    if n_lines == 0 {
-        return Err(Jbig2Error::InvalidData("empty huffman table".into()));
+    if lines.is_empty() {
+        return Err(invalid("empty Huffman table"));
+    }
+    let special_lines = if params.htoob { 3 } else { 2 };
+    if lines.len() < special_lines {
+        return Err(invalid(
+            "Huffman table lacks its lower range, upper range or out-of-band line",
+        ));
+    }
+    if lines.iter().any(|line| line.rangelen > 32) {
+        return Err(invalid("Huffman table line has a range length past 32"));
     }
 
-    // B.3, 1. Count prefix lengths
-    let mut lencount = [0i32; 256];
-    let mut lenmax: i32 = 0;
-    let mut log_table_size: u8 = 0;
-
-    for line in lines.iter() {
-        let pl = line.preflen as i32;
-        if pl > lenmax {
-            lenmax = pl;
-        }
-        lencount[pl as usize] += 1;
-
-        let lts = if (line.preflen as u16 + line.rangelen as u16) > LOG_TABLE_SIZE_MAX as u16 {
-            line.preflen
-        } else {
-            line.preflen + line.rangelen
-        };
-        if lts <= LOG_TABLE_SIZE_MAX && lts > log_table_size {
-            log_table_size = lts;
-        }
+    let lenmax = lines.iter().map(|line| line.preflen).max().unwrap_or(0);
+    let mut lencount = vec![0usize; lenmax as usize + 1];
+    for line in lines {
+        lencount[line.preflen as usize] += 1;
     }
-
-    let max_j = 1u32 << log_table_size;
-    let mut entries = vec![
-        HuffmanEntry {
-            rangelow: 0,
-            preflen: 0xFF,
-            rangelen: 0xFF,
-            flags: 0xFF,
-        };
-        max_j as usize
-    ];
-
     lencount[0] = 0;
-    let mut firstcode: i32 = 0;
+    let coded_lines: usize = lencount.iter().sum();
 
-    for curlen in 1..=lenmax {
-        let shift = log_table_size as i32 - curlen;
-        firstcode = (firstcode + lencount[curlen as usize - 1]) << 1;
-        let mut curcode = firstcode;
+    let mut codes_left: usize = 1;
+    for &count in &lencount[1..] {
+        codes_left = codes_left.saturating_mul(2).min(coded_lines);
+        if count > codes_left {
+            return Err(invalid("Huffman table has more lines than prefix codes"));
+        }
+        codes_left -= count;
+    }
 
-        for (curtemp, line) in lines.iter().enumerate() {
-            if line.preflen as i32 == curlen {
-                let rangelen = line.rangelen;
-                let start_j = (curcode << shift) as u32;
-                let end_j = ((curcode + 1) << shift) as u32;
-
-                if end_j > max_j {
-                    return Err(Jbig2Error::InvalidData("huffman table overflow".into()));
-                }
-
-                let mut eflags: u8 = 0;
-                if params.htoob && curtemp == n_lines - 1 {
-                    eflags |= FLAGS_ISOOB;
-                }
-                let low_idx = n_lines - if params.htoob { 3 } else { 2 };
-                if curtemp == low_idx {
-                    eflags |= FLAGS_ISLOW;
-                }
-
-                if (line.preflen as u16 + rangelen as u16) > LOG_TABLE_SIZE_MAX as u16 {
-                    for cur_j in start_j..end_j {
-                        entries[cur_j as usize] = HuffmanEntry {
-                            rangelow: line.rangelow,
-                            preflen: line.preflen,
-                            rangelen,
-                            flags: eflags,
-                        };
-                    }
-                } else {
-                    for cur_j in start_j..end_j {
-                        let htoffset =
-                            ((cur_j >> (shift - rangelen as i32)) & ((1 << rangelen) - 1)) as i32;
-                        let rl = if eflags & FLAGS_ISLOW != 0 {
-                            line.rangelow - htoffset
-                        } else {
-                            line.rangelow + htoffset
-                        };
-                        entries[cur_j as usize] = HuffmanEntry {
-                            rangelow: rl,
-                            preflen: line.preflen + rangelen,
-                            rangelen: 0,
-                            flags: eflags,
-                        };
-                    }
-                }
-                curcode += 1;
-            }
+    let mut first_of_length = vec![0usize; lenmax as usize + 2];
+    for len in 1..=lenmax as usize {
+        first_of_length[len + 1] = first_of_length[len] + lencount[len];
+    }
+    let mut next_of_length = first_of_length.clone();
+    let mut lines_by_code = vec![0usize; coded_lines];
+    for (index, line) in lines.iter().enumerate() {
+        if line.preflen > 0 {
+            let slot = &mut next_of_length[line.preflen as usize];
+            lines_by_code[*slot] = index;
+            *slot += 1;
         }
     }
 
     Ok(HuffmanTable {
-        log_table_size,
-        entries,
+        lenmax,
+        lines: lines.clone(),
+        first_of_length,
+        lines_by_code,
+        lower_range_line: lines.len() - special_lines,
+        oob_line: params.htoob.then(|| lines.len() - 1),
     })
 }
-
-// --- Huffman decoder state ---
 
 /// Huffman bitstream reader.
 pub struct HuffmanState<'a> {
     data: &'a [u8],
-    this_word: u32,
-    next_word: u32,
-    offset_bits: u32,
-    offset: usize,
+    bit_position: usize,
 }
 
 impl<'a> HuffmanState<'a> {
+    /// Start reading at the most significant bit of `data`'s first byte.
     pub fn new(data: &'a [u8]) -> Self {
-        let this_word = Self::read_word(data, 0);
-        let next_word = Self::read_word(data, 4);
         HuffmanState {
             data,
-            this_word,
-            next_word,
-            offset_bits: 0,
-            offset: 0,
+            bit_position: 0,
         }
     }
 
-    fn read_word(data: &[u8], offset: usize) -> u32 {
-        let mut val = 0u32;
-        for i in 0..4 {
-            if offset + i < data.len() {
-                val |= (data[offset + i] as u32) << (24 - i * 8);
-            }
-        }
-        val
-    }
-
-    fn refill(&mut self) {
-        if self.offset_bits >= 32 {
-            self.this_word = self.next_word;
-            self.offset += 4;
-            self.offset_bits -= 32;
-            self.next_word = Self::read_word(self.data, self.offset + 4);
-            if self.offset_bits > 0 {
-                self.this_word = (self.this_word << self.offset_bits)
-                    | (self.next_word >> (32 - self.offset_bits));
-            }
-        }
-    }
-
-    /// Read `n` raw bits (no table decode).
+    /// Read `n` raw bits (no table decode), most significant first. Bits past
+    /// the end of the data read as 0. Where `n` is past 32, the last 32 bits
+    /// read are returned.
     pub fn get_bits(&mut self, n: u8) -> u32 {
-        let result = self.this_word >> (32 - n);
-        self.offset_bits += n as u32;
-
-        if self.offset_bits >= 32 {
-            self.offset += 4;
-            self.offset_bits -= 32;
-            self.this_word = self.next_word;
-            self.next_word = Self::read_word(self.data, self.offset + 4);
-            if self.offset_bits > 0 {
-                self.this_word = (self.this_word << self.offset_bits)
-                    | (self.next_word >> (32 - self.offset_bits));
-            }
-        } else {
-            self.this_word = (self.this_word << n) | (self.next_word >> (32 - self.offset_bits));
+        let mut value: u32 = 0;
+        for _ in 0..n {
+            let byte = self.data.get(self.bit_position / 8).copied().unwrap_or(0);
+            let bit = (byte >> (7 - self.bit_position % 8)) & 1;
+            value = (value << 1) | u32::from(bit);
+            self.bit_position += 1;
         }
-
-        result
+        value
     }
 
-    /// Decode a value from a compiled Huffman table.
-    /// Returns `(value, is_oob)`.
+    /// Decode a value from a compiled Huffman table (T.88 B.4).
+    /// Returns `(value, is_oob)`; the value is 0 for the out-of-band line.
+    /// A value past the `i32` range wraps.
+    ///
+    /// Fails with `InvalidData` where the bits read match no line's code.
     pub fn get(&mut self, table: &HuffmanTable) -> Result<(i32, bool)> {
-        let lts = table.log_table_size;
-        let idx = if lts > 0 {
-            (self.this_word >> (32 - lts)) as usize
+        let index = self.read_prefix(table)?;
+        let line = table.lines[index];
+        let htoffset = self.get_bits(line.rangelen) as i32;
+        if table.oob_line == Some(index) {
+            return Ok((0, true));
+        }
+        let value = if index == table.lower_range_line {
+            line.rangelow.wrapping_sub(htoffset)
         } else {
-            0
+            line.rangelow.wrapping_add(htoffset)
         };
-
-        if idx >= table.entries.len() {
-            return Err(Jbig2Error::InvalidData("huffman index out of range".into()));
-        }
-
-        let entry = &table.entries[idx];
-        if entry.flags == 0xFF {
-            return Err(Jbig2Error::InvalidData(
-                "unpopulated huffman table entry".into(),
-            ));
-        }
-
-        let preflen = entry.preflen;
-        let rangelen = entry.rangelen;
-        let flags = entry.flags;
-
-        self.offset_bits += preflen as u32;
-        if self.offset_bits >= 32 {
-            self.this_word = self.next_word;
-            self.offset += 4;
-            self.next_word = Self::read_word(self.data, self.offset + 4);
-            self.offset_bits -= 32;
-            if self.offset_bits > 0 {
-                self.this_word = (self.this_word << self.offset_bits)
-                    | (self.next_word >> (32 - self.offset_bits));
-            }
-        } else if preflen > 0 {
-            self.this_word =
-                (self.this_word << preflen) | (self.next_word >> (32 - self.offset_bits));
-        }
-
-        let mut result = entry.rangelow;
-        if rangelen > 0 {
-            let htoffset = (self.this_word >> (32 - rangelen)) as i32;
-            if flags & FLAGS_ISLOW != 0 {
-                result -= htoffset;
-            } else {
-                result += htoffset;
-            }
-            self.offset_bits += rangelen as u32;
-            if self.offset_bits >= 32 {
-                self.this_word = self.next_word;
-                self.offset += 4;
-                self.next_word = Self::read_word(self.data, self.offset + 4);
-                self.offset_bits -= 32;
-                if self.offset_bits > 0 {
-                    self.this_word = (self.this_word << self.offset_bits)
-                        | (self.next_word >> (32 - self.offset_bits));
-                }
-            } else {
-                self.this_word =
-                    (self.this_word << rangelen) | (self.next_word >> (32 - self.offset_bits));
-            }
-        }
-
-        let is_oob = flags & FLAGS_ISOOB != 0;
-        Ok((result, is_oob))
+        Ok((value, false))
     }
 
     /// Skip to next byte boundary.
     pub fn align(&mut self) {
-        let bits = self.offset_bits & 7;
-        if bits != 0 {
-            let skip = 8 - bits;
-            self.offset_bits += skip;
-            self.this_word = (self.this_word << skip) | (self.next_word >> (32 - self.offset_bits));
-            self.refill();
-        }
+        self.bit_position = self.bit_position.div_ceil(8) * 8;
     }
 
-    /// Current byte offset in the stream.
+    /// The offset of the byte that holds the next bit to read. Bits read
+    /// past the end of the data count too.
     pub fn offset(&self) -> usize {
-        self.offset + (self.offset_bits as usize >> 3)
+        self.bit_position / 8
+    }
+
+    fn read_prefix(&mut self, table: &HuffmanTable) -> Result<usize> {
+        let mut code_past_first: usize = 0;
+        for len in 1..=table.lenmax as usize {
+            code_past_first = code_past_first * 2 + self.get_bits(1) as usize;
+            let first = table.first_of_length[len];
+            let count = table.first_of_length[len + 1] - first;
+            if code_past_first < count {
+                return Ok(table.lines_by_code[first + code_past_first]);
+            }
+            code_past_first -= count;
+            if code_past_first >= table.lines_by_code.len() {
+                break;
+            }
+        }
+        Err(invalid("Huffman code matches no table line"))
+    }
+
+    fn get_bits_within(&mut self, n: u8) -> Result<u32> {
+        let value = self.get_bits(n);
+        if self.bit_position > self.data.len().saturating_mul(8) {
+            return Err(invalid("code table segment ends inside its table lines"));
+        }
+        Ok(value)
     }
 }
 
-// =============================================================================
-// Standard Huffman Tables (Annex B, Tables B.1 through B.15)
-// =============================================================================
-
-macro_rules! hl {
-    ($p:expr, $r:expr, $l:expr) => {
-        HuffmanLine {
-            preflen: $p,
-            rangelen: $r,
-            rangelow: $l,
-        }
-    };
+pub(crate) const fn line(preflen: u8, rangelen: u8, rangelow: i32) -> HuffmanLine {
+    HuffmanLine {
+        preflen,
+        rangelen,
+        rangelow,
+    }
 }
 
-/// Table A (B.1)
+/// Standard Huffman table A (T.88 Table B.1). Its lower range line is not
+/// used.
 pub const TABLE_A: &[HuffmanLine] = &[
-    hl!(1, 4, 0),
-    hl!(2, 8, 16),
-    hl!(3, 16, 272),
-    hl!(0, 32, -1),    // low
-    hl!(3, 32, 65808), // high
+    line(1, 4, 0),
+    line(2, 8, 16),
+    line(3, 16, 272),
+    line(0, 32, -1),
+    line(3, 32, 65808),
 ];
 
-/// Table B (B.2)
+/// Standard Huffman table B (T.88 Table B.2). Its lower range line is not
+/// used.
 pub const TABLE_B: &[HuffmanLine] = &[
-    hl!(1, 0, 0),
-    hl!(2, 0, 1),
-    hl!(3, 0, 2),
-    hl!(4, 3, 3),
-    hl!(5, 6, 11),
-    hl!(0, 32, -1), // low
-    hl!(6, 32, 75), // high
-    hl!(6, 0, 0),   // OOB
+    line(1, 0, 0),
+    line(2, 0, 1),
+    line(3, 0, 2),
+    line(4, 3, 3),
+    line(5, 6, 11),
+    line(0, 32, -1),
+    line(6, 32, 75),
+    line(6, 0, 0),
 ];
 
-/// Table C (B.3)
+/// Standard Huffman table C (T.88 Table B.3).
 pub const TABLE_C: &[HuffmanLine] = &[
-    hl!(8, 8, -256),
-    hl!(1, 0, 0),
-    hl!(2, 0, 1),
-    hl!(3, 0, 2),
-    hl!(4, 3, 3),
-    hl!(5, 6, 11),
-    hl!(8, 32, -257), // low
-    hl!(7, 32, 75),   // high
-    hl!(6, 0, 0),     // OOB
+    line(8, 8, -256),
+    line(1, 0, 0),
+    line(2, 0, 1),
+    line(3, 0, 2),
+    line(4, 3, 3),
+    line(5, 6, 11),
+    line(8, 32, -257),
+    line(7, 32, 75),
+    line(6, 0, 0),
 ];
 
-/// Table D (B.4)
+/// Standard Huffman table D (T.88 Table B.4). Its lower range line is not
+/// used.
 pub const TABLE_D: &[HuffmanLine] = &[
-    hl!(1, 0, 1),
-    hl!(2, 0, 2),
-    hl!(3, 0, 3),
-    hl!(4, 3, 4),
-    hl!(5, 6, 12),
-    hl!(0, 32, -1), // low
-    hl!(5, 32, 76), // high
+    line(1, 0, 1),
+    line(2, 0, 2),
+    line(3, 0, 3),
+    line(4, 3, 4),
+    line(5, 6, 12),
+    line(0, 32, 0),
+    line(5, 32, 76),
 ];
 
-/// Table E (B.5)
+/// Standard Huffman table E (T.88 Table B.5).
 pub const TABLE_E: &[HuffmanLine] = &[
-    hl!(7, 8, -255),
-    hl!(1, 0, 1),
-    hl!(2, 0, 2),
-    hl!(3, 0, 3),
-    hl!(4, 3, 4),
-    hl!(5, 6, 12),
-    hl!(7, 32, -256), // low
-    hl!(6, 32, 76),   // high
+    line(7, 8, -255),
+    line(1, 0, 1),
+    line(2, 0, 2),
+    line(3, 0, 3),
+    line(4, 3, 4),
+    line(5, 6, 12),
+    line(7, 32, -256),
+    line(6, 32, 76),
 ];
 
-/// Table F (B.6)
+/// Standard Huffman table F (T.88 Table B.6).
 pub const TABLE_F: &[HuffmanLine] = &[
-    hl!(5, 10, -2048),
-    hl!(4, 9, -1024),
-    hl!(4, 8, -512),
-    hl!(4, 7, -256),
-    hl!(5, 6, -128),
-    hl!(5, 5, -64),
-    hl!(4, 5, -32),
-    hl!(2, 7, 0),
-    hl!(3, 7, 128),
-    hl!(3, 8, 256),
-    hl!(4, 9, 512),
-    hl!(4, 10, 1024),
-    hl!(6, 32, -2049), // low
-    hl!(6, 32, 2048),  // high
+    line(5, 10, -2048),
+    line(4, 9, -1024),
+    line(4, 8, -512),
+    line(4, 7, -256),
+    line(5, 6, -128),
+    line(5, 5, -64),
+    line(4, 5, -32),
+    line(2, 7, 0),
+    line(3, 7, 128),
+    line(3, 8, 256),
+    line(4, 9, 512),
+    line(4, 10, 1024),
+    line(6, 32, -2049),
+    line(6, 32, 2048),
 ];
 
-/// Table G (B.7)
+/// Standard Huffman table G (T.88 Table B.7).
 pub const TABLE_G: &[HuffmanLine] = &[
-    hl!(4, 9, -1024),
-    hl!(3, 8, -512),
-    hl!(4, 7, -256),
-    hl!(5, 6, -128),
-    hl!(5, 5, -64),
-    hl!(4, 5, -32),
-    hl!(4, 5, 0),
-    hl!(5, 5, 32),
-    hl!(5, 6, 64),
-    hl!(4, 7, 128),
-    hl!(3, 8, 256),
-    hl!(3, 9, 512),
-    hl!(3, 10, 1024),
-    hl!(5, 32, -1025), // low
-    hl!(5, 32, 2048),  // high
+    line(4, 9, -1024),
+    line(3, 8, -512),
+    line(4, 7, -256),
+    line(5, 6, -128),
+    line(5, 5, -64),
+    line(4, 5, -32),
+    line(4, 5, 0),
+    line(5, 5, 32),
+    line(5, 6, 64),
+    line(4, 7, 128),
+    line(3, 8, 256),
+    line(3, 9, 512),
+    line(3, 10, 1024),
+    line(5, 32, -1025),
+    line(5, 32, 2048),
 ];
 
-/// Table H (B.8)
+/// Standard Huffman table H (T.88 Table B.8).
 pub const TABLE_H: &[HuffmanLine] = &[
-    hl!(8, 3, -15),
-    hl!(9, 1, -7),
-    hl!(8, 1, -5),
-    hl!(9, 0, -3),
-    hl!(7, 0, -2),
-    hl!(4, 0, -1),
-    hl!(2, 1, 0),
-    hl!(5, 0, 2),
-    hl!(6, 0, 3),
-    hl!(3, 4, 4),
-    hl!(6, 1, 20),
-    hl!(4, 4, 22),
-    hl!(4, 5, 38),
-    hl!(5, 6, 70),
-    hl!(5, 7, 134),
-    hl!(6, 7, 262),
-    hl!(7, 8, 390),
-    hl!(6, 10, 646),
-    hl!(9, 32, -16),  // low
-    hl!(9, 32, 1670), // high
-    hl!(2, 0, 0),     // OOB
+    line(8, 3, -15),
+    line(9, 1, -7),
+    line(8, 1, -5),
+    line(9, 0, -3),
+    line(7, 0, -2),
+    line(4, 0, -1),
+    line(2, 1, 0),
+    line(5, 0, 2),
+    line(6, 0, 3),
+    line(3, 4, 4),
+    line(6, 1, 20),
+    line(4, 4, 22),
+    line(4, 5, 38),
+    line(5, 6, 70),
+    line(5, 7, 134),
+    line(6, 7, 262),
+    line(7, 8, 390),
+    line(6, 10, 646),
+    line(9, 32, -16),
+    line(9, 32, 1670),
+    line(2, 0, 0),
 ];
 
-/// Table I (B.9)
+/// Standard Huffman table I (T.88 Table B.9).
 pub const TABLE_I: &[HuffmanLine] = &[
-    hl!(8, 4, -31),
-    hl!(9, 2, -15),
-    hl!(8, 2, -11),
-    hl!(9, 1, -7),
-    hl!(7, 1, -5),
-    hl!(4, 1, -3),
-    hl!(3, 1, -1),
-    hl!(3, 1, 1),
-    hl!(5, 1, 3),
-    hl!(6, 1, 5),
-    hl!(3, 5, 7),
-    hl!(6, 2, 39),
-    hl!(4, 5, 43),
-    hl!(4, 6, 75),
-    hl!(5, 7, 139),
-    hl!(5, 8, 267),
-    hl!(6, 8, 523),
-    hl!(7, 9, 779),
-    hl!(6, 11, 1291),
-    hl!(9, 32, -32),  // low
-    hl!(9, 32, 3339), // high
-    hl!(2, 0, 0),     // OOB
+    line(8, 4, -31),
+    line(9, 2, -15),
+    line(8, 2, -11),
+    line(9, 1, -7),
+    line(7, 1, -5),
+    line(4, 1, -3),
+    line(3, 1, -1),
+    line(3, 1, 1),
+    line(5, 1, 3),
+    line(6, 1, 5),
+    line(3, 5, 7),
+    line(6, 2, 39),
+    line(4, 5, 43),
+    line(4, 6, 75),
+    line(5, 7, 139),
+    line(5, 8, 267),
+    line(6, 8, 523),
+    line(7, 9, 779),
+    line(6, 11, 1291),
+    line(9, 32, -32),
+    line(9, 32, 3339),
+    line(2, 0, 0),
 ];
 
-/// Table J (B.10)
+/// Standard Huffman table J (T.88 Table B.10).
 pub const TABLE_J: &[HuffmanLine] = &[
-    hl!(7, 4, -21),
-    hl!(8, 0, -5),
-    hl!(7, 0, -4),
-    hl!(5, 0, -3),
-    hl!(2, 2, -2),
-    hl!(5, 0, 2),
-    hl!(6, 0, 3),
-    hl!(7, 0, 4),
-    hl!(8, 0, 5),
-    hl!(2, 6, 6),
-    hl!(5, 5, 70),
-    hl!(6, 5, 102),
-    hl!(6, 6, 134),
-    hl!(6, 7, 198),
-    hl!(6, 8, 326),
-    hl!(6, 9, 582),
-    hl!(6, 10, 1094),
-    hl!(7, 11, 2118),
-    hl!(8, 32, -22),  // low
-    hl!(8, 32, 4166), // high
-    hl!(2, 0, 0),     // OOB
+    line(7, 4, -21),
+    line(8, 0, -5),
+    line(7, 0, -4),
+    line(5, 0, -3),
+    line(2, 2, -2),
+    line(5, 0, 2),
+    line(6, 0, 3),
+    line(7, 0, 4),
+    line(8, 0, 5),
+    line(2, 6, 6),
+    line(5, 5, 70),
+    line(6, 5, 102),
+    line(6, 6, 134),
+    line(6, 7, 198),
+    line(6, 8, 326),
+    line(6, 9, 582),
+    line(6, 10, 1094),
+    line(7, 11, 2118),
+    line(8, 32, -22),
+    line(8, 32, 4166),
+    line(2, 0, 0),
 ];
 
-/// Table K (B.11)
+/// Standard Huffman table K (T.88 Table B.11). Its lower range line is not
+/// used.
 pub const TABLE_K: &[HuffmanLine] = &[
-    hl!(1, 0, 1),
-    hl!(2, 1, 2),
-    hl!(4, 0, 4),
-    hl!(4, 1, 5),
-    hl!(5, 1, 7),
-    hl!(5, 2, 9),
-    hl!(6, 2, 13),
-    hl!(7, 2, 17),
-    hl!(7, 3, 21),
-    hl!(7, 4, 29),
-    hl!(7, 5, 45),
-    hl!(7, 6, 77),
-    hl!(0, 32, -1),  // low
-    hl!(7, 32, 141), // high
+    line(1, 0, 1),
+    line(2, 1, 2),
+    line(4, 0, 4),
+    line(4, 1, 5),
+    line(5, 1, 7),
+    line(5, 2, 9),
+    line(6, 2, 13),
+    line(7, 2, 17),
+    line(7, 3, 21),
+    line(7, 4, 29),
+    line(7, 5, 45),
+    line(7, 6, 77),
+    line(0, 32, 0),
+    line(7, 32, 141),
 ];
 
-/// Table L (B.12)
+/// Standard Huffman table L (T.88 Table B.12). Its lower range line is not
+/// used.
 pub const TABLE_L: &[HuffmanLine] = &[
-    hl!(1, 0, 1),
-    hl!(2, 0, 2),
-    hl!(3, 1, 3),
-    hl!(5, 0, 5),
-    hl!(5, 1, 6),
-    hl!(6, 1, 8),
-    hl!(7, 0, 10),
-    hl!(7, 1, 11),
-    hl!(7, 2, 13),
-    hl!(7, 3, 17),
-    hl!(7, 4, 25),
-    hl!(8, 5, 41),
-    hl!(8, 32, 73),
-    hl!(0, 32, -1), // low
-    hl!(0, 32, 0),  // high — NOTE: jbig2dec has PREFLEN=0 for both low and high
+    line(1, 0, 1),
+    line(2, 0, 2),
+    line(3, 1, 3),
+    line(5, 0, 5),
+    line(5, 1, 6),
+    line(6, 1, 8),
+    line(7, 0, 10),
+    line(7, 1, 11),
+    line(7, 2, 13),
+    line(7, 3, 17),
+    line(7, 4, 25),
+    line(8, 5, 41),
+    line(0, 32, 0),
+    line(8, 32, 73),
 ];
 
-/// Table M (B.13)
+/// Standard Huffman table M (T.88 Table B.13). Its lower range line is not
+/// used.
 pub const TABLE_M: &[HuffmanLine] = &[
-    hl!(1, 0, 1),
-    hl!(3, 0, 2),
-    hl!(4, 0, 3),
-    hl!(5, 0, 4),
-    hl!(4, 1, 5),
-    hl!(3, 3, 7),
-    hl!(6, 1, 15),
-    hl!(6, 2, 17),
-    hl!(6, 3, 21),
-    hl!(6, 4, 29),
-    hl!(6, 5, 45),
-    hl!(7, 6, 77),
-    hl!(0, 32, -1),  // low
-    hl!(7, 32, 141), // high
+    line(1, 0, 1),
+    line(3, 0, 2),
+    line(4, 0, 3),
+    line(5, 0, 4),
+    line(4, 1, 5),
+    line(3, 3, 7),
+    line(6, 1, 15),
+    line(6, 2, 17),
+    line(6, 3, 21),
+    line(6, 4, 29),
+    line(6, 5, 45),
+    line(7, 6, 77),
+    line(0, 32, 0),
+    line(7, 32, 141),
 ];
 
-/// Table N (B.14)
+/// Standard Huffman table N (T.88 Table B.14). Its lower and upper range
+/// lines are not used.
 pub const TABLE_N: &[HuffmanLine] = &[
-    hl!(3, 0, -2),
-    hl!(3, 0, -1),
-    hl!(1, 0, 0),
-    hl!(3, 0, 1),
-    hl!(3, 0, 2),
-    hl!(0, 32, -1), // low
-    hl!(0, 32, 3),  // high
+    line(3, 0, -2),
+    line(3, 0, -1),
+    line(1, 0, 0),
+    line(3, 0, 1),
+    line(3, 0, 2),
+    line(0, 32, -3),
+    line(0, 32, 3),
 ];
 
-/// Table O (B.15)
+/// Standard Huffman table O (T.88 Table B.15).
 pub const TABLE_O: &[HuffmanLine] = &[
-    hl!(7, 4, -24),
-    hl!(6, 2, -8),
-    hl!(5, 1, -4),
-    hl!(4, 0, -2),
-    hl!(3, 0, -1),
-    hl!(1, 0, 0),
-    hl!(3, 0, 1),
-    hl!(4, 0, 2),
-    hl!(5, 1, 3),
-    hl!(6, 2, 5),
-    hl!(7, 4, 9),
-    hl!(7, 32, -25), // low
-    hl!(7, 32, 25),  // high
+    line(7, 4, -24),
+    line(6, 2, -8),
+    line(5, 1, -4),
+    line(4, 0, -2),
+    line(3, 0, -1),
+    line(1, 0, 0),
+    line(3, 0, 1),
+    line(4, 0, 2),
+    line(5, 1, 3),
+    line(6, 2, 5),
+    line(7, 4, 9),
+    line(7, 32, -25),
+    line(7, 32, 25),
 ];
 
 /// All 15 standard tables indexed 0..14 (A=0, B=1, ... O=14).
@@ -584,97 +469,59 @@ pub const STANDARD_TABLE_HTOOB: [bool; 15] = [
 
 /// Build a compiled table from a standard table index (0=A, 1=B, ... 14=O).
 pub fn build_standard_table(index: usize) -> Result<HuffmanTable> {
-    if index >= 15 {
-        return Err(Jbig2Error::InvalidData(
-            "invalid standard table index".into(),
-        ));
-    }
-    let params = HuffmanParams {
+    let lines = STANDARD_TABLES
+        .get(index)
+        .ok_or_else(|| invalid("invalid standard table index"))?;
+    build_table(&HuffmanParams {
         htoob: STANDARD_TABLE_HTOOB[index],
-        lines: STANDARD_TABLES[index].to_vec(),
-    };
-    build_table(&params)
+        lines: lines.to_vec(),
+    })
 }
 
-// --- User-defined table (segment type 53) parsing ---
-
-/// Parse a user-defined Huffman table from segment data.
+/// Parse a user-defined Huffman table from segment data (a code table
+/// segment, T.88 7.4.13 and B.2).
+///
+/// Fails with `InvalidData` where the data is shorter than the 9-byte header,
+/// the highest value is not above the lowest, a line's range length is past
+/// 32, or the data ends inside the table lines. The reserved bit 7 of the
+/// flags is not checked.
 pub fn parse_user_table(data: &[u8]) -> Result<HuffmanParams> {
-    if data.len() < 10 {
-        return Err(Jbig2Error::InvalidData(
-            "user table segment too short".into(),
-        ));
+    if data.len() < 9 {
+        return Err(invalid("user table segment too short"));
     }
-
     let flags = data[0];
-    let htoob = (flags & 0x01) != 0;
-    let htps = ((flags >> 1) & 0x07) + 1;
-    let htrs = ((flags >> 4) & 0x07) + 1;
-
+    let htoob = flags & 1 == 1;
+    let htps = ((flags >> 1) & 7) + 1;
+    let htrs = ((flags >> 4) & 7) + 1;
     let htlow = i32::from_be_bytes([data[1], data[2], data[3], data[4]]);
     let hthigh = i32::from_be_bytes([data[5], data[6], data[7], data[8]]);
-
-    if htlow >= hthigh {
-        return Err(Jbig2Error::InvalidData("invalid user table range".into()));
+    if hthigh <= htlow {
+        return Err(invalid("invalid user table range"));
     }
 
-    let lines_data = &data[9..];
-    let mut bit_offset: usize = 0;
+    let mut reader = HuffmanState::new(&data[9..]);
     let mut lines = Vec::new();
-    let mut currangelow = htlow;
-
-    // B.2 5)
-    while currangelow < hthigh {
-        let preflen = read_bits_from(lines_data, &mut bit_offset, htps) as u8;
-        let rangelen = read_bits_from(lines_data, &mut bit_offset, htrs) as u8;
-        lines.push(HuffmanLine {
-            preflen,
-            rangelen,
-            rangelow: currangelow,
-        });
-        currangelow += 1i32 << rangelen;
+    let mut currangelow = i64::from(htlow);
+    while currangelow < i64::from(hthigh) {
+        let preflen = reader.get_bits_within(htps)? as u8;
+        let rangelen = reader.get_bits_within(htrs)? as u8;
+        if rangelen > 32 {
+            return Err(invalid("user table line has a range length past 32"));
+        }
+        lines.push(line(preflen, rangelen, currangelow as i32));
+        currangelow += 1i64 << rangelen;
     }
-
-    // B.2 6-7) lower range
-    let preflen = read_bits_from(lines_data, &mut bit_offset, htps) as u8;
-    lines.push(HuffmanLine {
-        preflen,
-        rangelen: 32,
-        rangelow: htlow - 1,
-    });
-
-    // B.2 8-9) upper range
-    let preflen = read_bits_from(lines_data, &mut bit_offset, htps) as u8;
-    lines.push(HuffmanLine {
-        preflen,
-        rangelen: 32,
-        rangelow: hthigh,
-    });
-
-    // B.2 10) OOB
+    let lowpreflen = reader.get_bits_within(htps)? as u8;
+    lines.push(line(lowpreflen, 32, htlow.wrapping_sub(1)));
+    let highpreflen = reader.get_bits_within(htps)? as u8;
+    lines.push(line(highpreflen, 32, hthigh));
     if htoob {
-        let preflen = read_bits_from(lines_data, &mut bit_offset, htps) as u8;
-        lines.push(HuffmanLine {
-            preflen,
-            rangelen: 0,
-            rangelow: 0,
-        });
+        let oobpreflen = reader.get_bits_within(htps)? as u8;
+        lines.push(line(oobpreflen, 0, 0));
     }
-
     Ok(HuffmanParams { htoob, lines })
 }
 
-fn read_bits_from(data: &[u8], bit_offset: &mut usize, n: u8) -> u32 {
-    let mut result = 0u32;
-    for _ in 0..n {
-        let byte_idx = *bit_offset / 8;
-        let bit_idx = 7 - (*bit_offset % 8);
-        if byte_idx < data.len() {
-            result = (result << 1) | ((data[byte_idx] >> bit_idx) & 1) as u32;
-        } else {
-            result <<= 1;
-        }
-        *bit_offset += 1;
-    }
-    result
+fn invalid(message: &str) -> Jbig2Error {
+    Jbig2Error::InvalidData(message.into())
 }
