@@ -1,11 +1,13 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use justbig2::decode_embedded_with_limit;
 
 struct Counting;
 
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+static ONE_TEST_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 // SAFETY: every call goes to `System` with the arguments it was given; the
 // only other thing done is adding to a counter.
@@ -72,11 +74,37 @@ fn a_wide_generic_region_allocates_within_the_limit() {
     ]
     .concat();
 
+    let _alone = ONE_TEST_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let before = ALLOCATED.load(Ordering::Relaxed);
     let pages = decode_embedded_with_limit(&stream, LIMIT).unwrap();
     let allocated = ALLOCATED.load(Ordering::Relaxed) - before;
 
     assert_eq!(pages.len(), 1);
+    assert!(
+        allocated <= LIMIT,
+        "{allocated} bytes allocated under a limit of {LIMIT}"
+    );
+}
+
+#[test]
+fn a_huffman_dictionary_of_many_empty_symbols_allocates_within_the_limit() {
+    const LIMIT: usize = 64 << 20;
+    let slot = std::mem::size_of::<Option<justbig2::image::Jbig2Image>>();
+    let symbols = (LIMIT / slot * 9 / 10) as u32;
+    let mut data = 0x0001u16.to_be_bytes().to_vec();
+    data.extend_from_slice(&0u32.to_be_bytes());
+    data.extend_from_slice(&symbols.to_be_bytes());
+    let stream = segment(1, 0, &data);
+
+    let _alone = ONE_TEST_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let before = ALLOCATED.load(Ordering::Relaxed);
+    let result = decode_embedded_with_limit(&stream, LIMIT);
+    let allocated = ALLOCATED.load(Ordering::Relaxed) - before;
+
+    assert!(
+        matches!(result, Err(justbig2::error::Jbig2Error::InvalidData(_))),
+        "{result:?}"
+    );
     assert!(
         allocated <= LIMIT,
         "{allocated} bytes allocated under a limit of {LIMIT}"

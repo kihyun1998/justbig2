@@ -1,6 +1,6 @@
 use super::arith::MqEncoder;
 use super::mmr::{annex_h_generic_region, annex_h_segment_data, row};
-use crate::arith::ArithState;
+use crate::arith::{ArithCx, ArithState};
 use crate::arith_int::ArithIntCtx;
 use crate::error::{Jbig2Error, Result};
 use crate::generic::{decode_generic_region, stats_size, GenericRegionParams};
@@ -449,9 +449,19 @@ fn context(pixels: &[(i64, i64)], image: &Jbig2Image, x: i64, y: i64) -> usize {
 }
 
 fn encode(params: &GenericRegionParams, image: &Jbig2Image) -> Vec<u8> {
-    let pixels = template_pixels(params.gb_template, &params.gbat);
     let mut encoder = MqEncoder::new();
     let mut stats = vec![0; stats_size(params.gb_template)];
+    encode_into(&mut encoder, &mut stats, params, image);
+    encoder.flush()
+}
+
+pub(super) fn encode_into(
+    encoder: &mut MqEncoder,
+    stats: &mut [ArithCx],
+    params: &GenericRegionParams,
+    image: &Jbig2Image,
+) {
+    let pixels = template_pixels(params.gb_template, &params.gbat);
     let mut ltp = false;
     for y in 0..i64::from(image.height) {
         if params.tpgdon {
@@ -469,7 +479,6 @@ fn encode(params: &GenericRegionParams, image: &Jbig2Image) -> Vec<u8> {
             encoder.encode(&mut stats[cx], pixel(image, x, y));
         }
     }
-    encoder.flush()
 }
 
 pub(super) struct Rng(pub(super) u64);
@@ -500,7 +509,7 @@ impl Rng {
     }
 }
 
-fn random_image(rng: &mut Rng, width: u32, height: u32) -> Jbig2Image {
+pub(super) fn random_image(rng: &mut Rng, width: u32, height: u32) -> Jbig2Image {
     let mut image = Jbig2Image::new(width, height);
     let density = rng.below(8);
     for y in 0..height {

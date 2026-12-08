@@ -432,3 +432,22 @@ fn combination_operator_is_checked_before_the_region_is_decoded() {
         ))
     );
 }
+
+#[test]
+fn a_dictionary_the_decoder_cannot_decode_is_reported_not_left_empty() {
+    let huffman_refinement_aggregate = 0x0003u16;
+    let mut dictionary = huffman_refinement_aggregate.to_be_bytes().to_vec();
+    dictionary.extend_from_slice(&[0xFF; 4]);
+    dictionary.extend_from_slice(&1u32.to_be_bytes());
+    dictionary.extend_from_slice(&1u32.to_be_bytes());
+    dictionary.push(0);
+    let result = decode_embedded(&embedded(&[
+        segment(0, 0, &[], &dictionary),
+        page_info(16, 16, 0),
+        end_of_page(2),
+    ]));
+    assert!(
+        matches!(result, Err(Jbig2Error::UnsupportedFeature(_))),
+        "{result:?}"
+    );
+}

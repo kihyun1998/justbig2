@@ -1,9 +1,10 @@
 # Huffman decoding
 
 How `src/huffman.rs` decodes Huffman-coded values. It was written in #15
-from ITU-T T.88 (08/2018) Annex B (B.2 to B.5) and 7.4.13. The decoder does
-not use it yet: it leaves Huffman-coded text regions blank and skips code
-table segments (README, "Limitations").
+from ITU-T T.88 (08/2018) Annex B (B.2 to B.5) and 7.4.13. The decoder uses
+it for Huffman-coded symbol dictionaries with the standard tables
+(`symbol-dictionary-decoding.md`); it leaves Huffman-coded text regions
+blank and skips code table segments (README, "Limitations").
 
 ## The standard tables
 
@@ -88,4 +89,6 @@ table segments (README, "Limitations").
   and `offset()` counts them too, so it can pass the data's length. These
   are the module's public behaviour, kept while #12 replaces the decoder's
   parts one at a time. `get_bits` of more than 32 bits returns the last 32
-  read.
+  read. A truncated Huffman symbol dictionary reads export runs of 0 from
+  those 0-bits; the export run limit ends it
+  (`symbol-dictionary-decoding.md`).

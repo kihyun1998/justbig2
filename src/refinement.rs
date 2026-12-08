@@ -60,10 +60,36 @@ pub fn decode_refinement_region(
     image: &mut Jbig2Image,
     gr_stats: &mut [ArithCx],
 ) -> Result<()> {
+    let refinement = Refinement {
+        template: params.gr_template,
+        bitmap: &params.reference,
+        dx: i64::from(params.reference_dx),
+        dy: i64::from(params.reference_dy),
+        tpgron: params.tpgron,
+        grat: params.grat,
+    };
+    decode_refinement(&refinement, state, image, gr_stats)
+}
+
+pub(crate) struct Refinement<'a> {
+    pub(crate) template: u8,
+    pub(crate) bitmap: &'a Jbig2Image,
+    pub(crate) dx: i64,
+    pub(crate) dy: i64,
+    pub(crate) tpgron: bool,
+    pub(crate) grat: [i8; 4],
+}
+
+pub(crate) fn decode_refinement(
+    params: &Refinement,
+    state: &mut ArithState,
+    image: &mut Jbig2Image,
+    gr_stats: &mut [ArithCx],
+) -> Result<()> {
     let &(template, sltp_cx) = TEMPLATES
-        .get(usize::from(params.gr_template))
+        .get(usize::from(params.template))
         .ok_or_else(|| Jbig2Error::InvalidData("invalid GRTEMPLATE".into()))?;
-    if gr_stats.len() < refinement_stats_size(params.gr_template) {
+    if gr_stats.len() < refinement_stats_size(params.template) {
         return Err(Jbig2Error::InternalError(
             "fewer refinement region contexts than the template needs".into(),
         ));
@@ -80,11 +106,8 @@ pub fn decode_refinement_region(
     let context = Window::new(pixels);
     let tpgr = params.tpgron.then(|| Window::new(TPGR.into_iter()));
 
-    let reference = &params.reference;
-    let offset = (
-        i64::from(params.reference_dx),
-        i64::from(params.reference_dy),
-    );
+    let reference = params.bitmap;
+    let offset = (params.dx, params.dy);
     let stride = image.stride as usize;
     let mut ltp = false;
     for y in 0..image.height as usize {

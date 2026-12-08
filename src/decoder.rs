@@ -12,7 +12,8 @@ use crate::image::{ComposeOp, Jbig2Image};
 use crate::mmr;
 use crate::page::{Page, PageState, UNKNOWN_HEIGHT};
 use crate::segment::{RegionSegmentInfo, SegmentHeader, SegmentType};
-use crate::symbol_dict::{SymbolDict, SymbolDictParams};
+use crate::symbol_dict::{self, SymbolDict};
+use crate::text::{self, TextRegionParams};
 
 #[cfg(test)]
 std::thread_local! {
@@ -486,24 +487,18 @@ impl Decoder {
         self.draw_region(page, &image, &rsi, op)
     }
 
-    /// Decode a symbol dictionary segment (type 0) — simplified.
     fn decode_symbol_dictionary(&mut self, seg_idx: usize) -> Result<()> {
-        let data = self.segments[seg_idx].data.clone();
-        let referred = &self.segments[seg_idx].header.referred_to_segments;
-
-        // Collect input symbol dictionaries from referred segments (local + global)
-        let input_dicts = referred_symbol_dicts(&self.segments, &self.global_segments, referred);
-        let sdnuminsyms = total_symbols(&input_dicts)?;
-
-        if let Some((mut params, _offset)) = SymbolDictParams::parse(&data) {
-            params.sdnuminsyms = sdnuminsyms;
-            let dict = SymbolDict::try_new(params.sdnumnewsyms, &mut self.budget)?;
-            self.segments[seg_idx].symbol_dict = Some(dict);
-        }
+        let segment = &self.segments[seg_idx];
+        let input = referred_symbol_dicts(
+            &self.segments,
+            &self.global_segments,
+            &segment.header.referred_to_segments,
+        );
+        let dict = symbol_dict::decode_symbol_dictionary(&segment.data, &input, &mut self.budget)?;
+        self.segments[seg_idx].symbol_dict = Some(dict);
         Ok(())
     }
 
-    /// Decode an immediate text region segment (type 6/7) — simplified.
     fn decode_immediate_text(&mut self, seg_idx: usize, page: usize) -> Result<()> {
         let data = &self.segments[seg_idx].data;
         if data.len() < 17 {
@@ -519,29 +514,26 @@ impl Decoder {
         let referred = &self.segments[seg_idx].header.referred_to_segments;
         let dict_refs = referred_symbol_dicts(&self.segments, &self.global_segments, referred);
 
-        // Parse text region params from data[17..]
-        if let Some((params, offset)) = crate::text::TextRegionParams::parse(&data[17..]) {
-            let region_data = &data[17 + offset..];
-            let sbnumsyms = total_symbols(&dict_refs)?;
+        let (params, offset) = TextRegionParams::parse(&data[17..])
+            .ok_or_else(|| Jbig2Error::InvalidData("text region segment too short".into()))?;
+        let region_data = &data[17 + offset..];
+        let sbnumsyms = symbol_dict::total_symbols(&dict_refs)?;
 
-            let mut image = Jbig2Image::try_new(rsi.width, rsi.height, &mut self.budget)?;
+        let mut image = Jbig2Image::try_new(rsi.width, rsi.height, &mut self.budget)?;
 
-            if !params.sbhuff && sbnumsyms > 0 {
-                let mut as_ = ArithState::new(region_data)?;
-                crate::text::decode_text_region_with_budget(
-                    &params,
-                    &mut as_,
-                    &mut image,
-                    &dict_refs,
-                    sbnumsyms,
-                    &mut self.budget,
-                )?;
-            }
-
-            self.draw_region(page, &image, &rsi, op)?;
+        if !params.sbhuff {
+            let mut as_ = ArithState::new(region_data)?;
+            text::decode_text_region_with_budget(
+                &params,
+                &mut as_,
+                &mut image,
+                &dict_refs,
+                sbnumsyms,
+                &mut self.budget,
+            )?;
         }
 
-        Ok(())
+        self.draw_region(page, &image, &rsi, op)
     }
 }
 
@@ -560,14 +552,6 @@ fn referred_symbol_dicts<'a>(
         })
         .filter_map(|s| s.symbol_dict.as_ref())
         .collect()
-}
-
-fn total_symbols(dicts: &[&SymbolDict]) -> Result<u32> {
-    dicts.iter().try_fold(0u32, |total, d| {
-        total
-            .checked_add(d.n_symbols())
-            .ok_or_else(|| Jbig2Error::InvalidData("symbol count overflows u32".into()))
-    })
 }
 
 fn compose_op(op: u8) -> Result<ComposeOp> {

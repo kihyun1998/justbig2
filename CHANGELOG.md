@@ -12,9 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `decode_with_limit()`, `decode_embedded_with_limit()` and
     `decode_embedded_with_globals_and_limit()` take a limit in bytes for one
     decode, counted across the page bitmap (striped growth included), every
-    generic and text region bitmap, symbol dictionary slots, each text
-    region's symbol ID (IAID) context and the globals stream. A request that
-    would pass it fails before it allocates.
+    generic and text region bitmap, symbol dictionary slots, every symbol
+    bitmap a dictionary decodes or copies, each refined symbol instance, the
+    symbol ID (IAID) context of each text region and
+    refinement/aggregate-coded dictionary, and the globals stream. A request
+    that would pass it fails before it allocates.
   - `Decoder::new_with_limit()` and `Decoder::new_embedded_with_limit()`: a
     streaming decoder with the same limit, over its whole life and every page
   - `Decoder::parse_globals_with_limit()`: cached globals parsed under the limit
@@ -42,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A page of unknown height starts with no rows instead of the maximum stripe size, grows to the rows its regions modify, and on completion takes the height one past its last end row, as T.88 7.4.9 says; `Page::height` then holds that height. `Page::try_complete()` does this under a budget, and fails with `InvalidData`, leaving the page as it was, where the page has no end row, where a row below the end row has been drawn, where the end row is `u32::MAX`, or where the bitmap of that height would pass `u32::MAX` bytes, and as `Jbig2Image::try_resize()` does; `Page::complete()` panics in those cases
 - `Page::end_row` is an `Option<u32>`, `None` until an end row is set, instead of a `u32` that was 0 both before the first end of stripe and after an end row of 0: code that reads it takes the `Option`
 - Once `Decoder::write()` has returned an error, every later call returns that same error and decodes nothing more, instead of going on with the bytes after the failed segment. Pages completed before the error can still be taken
+- A symbol dictionary the decoder does not decode is an `UnsupportedFeature` error instead of `Ok` with empty symbols: an arithmetic-coded one that reuses the coding contexts of the dictionary it refers to, a Huffman-coded one with refinement/aggregate coding, and one that selects a user-supplied Huffman table
+- A symbol dictionary that ITU-T T.88 6.5 and 7.4.2 cannot decode is an `InvalidData` error: data shorter than its header (the segment was skipped), a Huffman table selection T.88 does not permit, flags bit 8 set in a Huffman-coded dictionary without refinement/aggregate coding, an out-of-band value where a number is coded, a negative height or width, more symbols than SDNUMNEWSYMS, an aggregation of fewer than one instance, a symbol ID that names no symbol decoded so far, a Huffman collective bitmap past the end of the data, an export run past the last symbol, or a number of exported symbols other than SDNUMEXSYMS. More export runs than SDNUMINSYMS + SDNUMNEWSYMS + 1, and more height classes than SDNUMNEWSYMS + 1, are `InvalidData` too, which T.88 does not say: without these limits a truncated Huffman dictionary decoded export runs of 0, and truncated arithmetic data decoded height classes of no symbol, without end. A height class of no symbol is decoded as T.88 6.5.5 says
+- A text region that T.88 6.4 cannot decode is an `InvalidData` error instead of `Ok`: data shorter than its header (the segment was skipped), a symbol ID that names no symbol of the dictionaries it refers to, more symbol instances than SBNUMINSTANCES, a negative symbol instance T (CURT), a refinement indicator other than 0 or 1, or a refined instance of negative size. A text region that refers to no dictionary is decoded too, so one whose data part is empty fails with the `InvalidData` error empty arithmetic-coded data gives
+- The T.88 conformance streams `codeStreamTest1_TT2` to `TT5`, `TT7` and `codeStreamTest2_TT6` are `InvalidData` errors instead of `Ok` pages with blank text regions: their text regions refer to no dictionary, and their dictionaries do not decode by T.88 (`docs/map/symbol-dictionary-decoding.md`)
+- `text::decode_text_region()` decodes the refinement of a symbol instance marked for it, the strip's closing out-of-band value and the first STRIPT value, and fails with `InvalidData` in the cases above
 
 ### Fixed
 - The row stride no longer overflows for widths above `u32::MAX - 7`
@@ -64,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each segment goes to the page its page association names. Every region was drawn on the page of the last page information segment, so a stream whose pages interleave drew one page's regions on another
 - A page of unknown height took the height of the rows its regions reached, or of its first stripe, instead of one past its last end row: an end row of 1 under a maximum stripe size of 4 gave 4 rows instead of 2, and end rows 3 and 7 with no region gave 4 rows instead of 8
 - A streaming decoder no longer keeps the bytes written after an end of file segment
+- Symbol dictionaries are decoded, as ITU-T T.88 6.5 describes, with arithmetic coding (direct and refinement/aggregate) and with Huffman coding and the standard tables. A dictionary held SDNUMNEWSYMS empty slots, so text regions drew nothing. Page 3 of the T.88 Annex H.1 datastream now decodes to Figure H.5, and the text region of page 2 to the same figure
+- Text regions decode as ITU-T T.88 6.4 describes: the first STRIPT value was not read, a strip that held the last instance was ended without its out-of-band value, and a symbol instance marked for refinement was placed unrefined. Text region decoding was rewritten from T.88 6.4
 
 ## [0.2.0] - 2026-03-20
 

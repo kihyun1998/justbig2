@@ -8,6 +8,7 @@ use crate::header::MAGIC;
 use crate::image::Jbig2Image;
 use crate::symbol_dict::SymbolDict;
 use crate::tests::segment::make_segment_header;
+use crate::tests::symbol_dict::{segment_data, template_0, Coder, TEMPLATE_0_AT};
 use crate::{
     decode, decode_embedded, decode_embedded_with_globals, decode_embedded_with_globals_and_limit,
     decode_embedded_with_limit, decode_with_limit,
@@ -65,19 +66,45 @@ fn text_region_data(width: u32, height: u32, y: u32) -> Vec<u8> {
     let instances = 0u32;
     data.extend_from_slice(&arithmetic_no_refinement.to_be_bytes());
     data.extend_from_slice(&instances.to_be_bytes());
+    let mut coder = Coder::new(0);
+    coder.int("IADT", Some(0));
+    data.extend_from_slice(&coder.finish());
     data
 }
 
-fn symbol_dictionary(number: u32, n_new: u32) -> Vec<u8> {
+fn symbol_dictionary_header(n_new: u32, n_exported: u32) -> Vec<u8> {
     let arithmetic_template_0 = 0u16;
-    let adaptive_template = [0u8; 8];
-    let n_exported = 0u32;
-    let mut data = Vec::new();
-    data.extend_from_slice(&arithmetic_template_0.to_be_bytes());
-    data.extend_from_slice(&adaptive_template);
-    data.extend_from_slice(&n_exported.to_be_bytes());
-    data.extend_from_slice(&n_new.to_be_bytes());
+    segment_data(
+        arithmetic_template_0,
+        &TEMPLATE_0_AT,
+        n_exported,
+        n_new,
+        &[],
+    )
+}
+
+fn symbol_dictionary(number: u32, n_new: u32) -> Vec<u8> {
+    let mut data = symbol_dictionary_header(n_new, n_new);
+    if n_new > 0 {
+        let mut coder = Coder::new(0);
+        let params = template_0();
+        let white = Jbig2Image::new(1, 1);
+        coder.int("IADH", Some(1));
+        for dw in core::iter::once(1)
+            .chain(core::iter::repeat(0))
+            .take(n_new as usize)
+        {
+            coder.int("IADW", Some(dw)).generic(&params, &white);
+        }
+        coder.int("IADW", None);
+        coder.int("IAEX", Some(0)).int("IAEX", Some(n_new as i32));
+        data.extend_from_slice(&coder.finish());
+    }
     segment(number, 0, &[], &data)
+}
+
+fn dictionary_bytes(n: usize) -> usize {
+    2 * slot_bytes(n) + n
 }
 
 pub(super) fn end_of_stripe(number: u32, end_row: u32) -> Vec<u8> {
@@ -300,7 +327,7 @@ fn huge_text_region_exceeds_the_limit() {
 #[test]
 fn huge_symbol_count_exceeds_the_limit() {
     let stream = embedded(&[
-        symbol_dictionary(0, 1_000_000),
+        segment(0, 0, &[], &symbol_dictionary_header(1_000_000, 0)),
         page_info(16, 16, 0),
         end_of_page(2),
     ]);
@@ -320,8 +347,9 @@ fn striped_page_growth_counts_against_the_limit() {
         end_of_page(3),
     ]);
     let region_bytes = 1;
+    let iaid_bytes = 1;
     let growth_bytes = 5;
-    let exact = region_bytes + growth_bytes;
+    let exact = region_bytes + iaid_bytes + growth_bytes;
     let pages = decode_embedded_with_limit(&stream, exact).unwrap();
     assert_eq!(pages[0].height, 5);
     assert_eq!(
@@ -347,7 +375,7 @@ fn globals_and_stream_share_one_limit() {
     let globals = embedded(&[symbol_dictionary(0, 1000)]);
     let stream = embedded(&[page_info(64, 64, 0), end_of_page(2)]);
     let page_bytes = 8 * 64;
-    let both = slot_bytes(1000) + page_bytes;
+    let both = dictionary_bytes(1000) + page_bytes;
 
     assert!(decode_embedded_with_globals_and_limit(&stream, &globals, both).is_ok());
     assert_eq!(
@@ -355,7 +383,7 @@ fn globals_and_stream_share_one_limit() {
         Some(Jbig2Error::LimitExceeded)
     );
     assert_eq!(
-        decode_embedded_with_globals_and_limit(&stream, &globals, slot_bytes(1000) - 1).err(),
+        decode_embedded_with_globals_and_limit(&stream, &globals, dictionary_bytes(1000) - 1).err(),
         Some(Jbig2Error::LimitExceeded)
     );
 }
@@ -422,7 +450,8 @@ fn striped_growth_leaves_the_rest_of_the_limit_to_later_regions() {
     ]);
     let growth_bytes = 5;
     let region_bytes = 1 + 3;
-    let exact = growth_bytes + region_bytes;
+    let iaid_bytes = 1 + 1;
+    let exact = growth_bytes + region_bytes + iaid_bytes;
     assert!(decode_embedded_with_limit(&stream, exact).is_ok());
     assert_eq!(
         decode_embedded_with_limit(&stream, exact - 1).err(),
@@ -477,8 +506,7 @@ fn symbol_count_summed_over_dictionary_references_overflowing_u32_is_invalid_dat
 
 #[test]
 fn iaid_context_of_a_text_region_counts_against_the_limit() {
-    let mut text = text_region_data(16, 16, 0);
-    text.extend_from_slice(&[0x00, 0x00]);
+    let text = text_region_data(16, 16, 0);
     let stream = embedded(&[
         symbol_dictionary(0, 16),
         page_info(16, 16, 0),
@@ -488,7 +516,7 @@ fn iaid_context_of_a_text_region_counts_against_the_limit() {
     let page_bytes = 2 * 16;
     let region_bytes = 2 * 16;
     let iaid_bytes = 1024;
-    let exact = slot_bytes(16) + page_bytes + region_bytes + iaid_bytes;
+    let exact = dictionary_bytes(16) + page_bytes + region_bytes + iaid_bytes;
     assert!(decode_embedded_with_limit(&stream, exact).is_ok());
     assert_eq!(
         decode_embedded_with_limit(&stream, exact - 1).err(),
@@ -518,10 +546,10 @@ fn streaming_decoder_with_a_limit_rejects_a_huge_page() {
 #[test]
 fn parsing_globals_with_a_limit_rejects_a_dictionary_over_it() {
     let globals = embedded(&[symbol_dictionary(0, 1000)]);
-    let cached = Decoder::parse_globals_with_limit(&globals, slot_bytes(1000)).unwrap();
+    let cached = Decoder::parse_globals_with_limit(&globals, dictionary_bytes(1000)).unwrap();
     assert_eq!(cached.len(), 1);
     assert_eq!(
-        Decoder::parse_globals_with_limit(&globals, slot_bytes(1000) - 1).err(),
+        Decoder::parse_globals_with_limit(&globals, dictionary_bytes(1000) - 1).err(),
         Some(Jbig2Error::LimitExceeded)
     );
 }
@@ -543,7 +571,7 @@ fn failed_globals_leave_the_streaming_decoder_limited() {
 #[test]
 fn symbol_slots_past_isize_max_are_invalid_data() {
     let stream = embedded(&[
-        symbol_dictionary(0, 100_000_000),
+        segment(0, 0, &[], &symbol_dictionary_header(100_000_000, 0)),
         page_info(16, 16, 0),
         end_of_page(2),
     ]);

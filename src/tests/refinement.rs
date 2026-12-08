@@ -1,7 +1,7 @@
 use super::arith::MqEncoder;
 use super::generic::{figure_bits, pixel, rows, Rng, FIGURE_H4_A, FIGURE_H4_B};
 use super::mmr::annex_h_segment_data;
-use crate::arith::ArithState;
+use crate::arith::{ArithCx, ArithState};
 use crate::arith_iaid::ArithIaidCtx;
 use crate::arith_int::ArithIntCtx;
 use crate::error::{Jbig2Error, Result};
@@ -165,7 +165,7 @@ fn annex_h1_symbol_dictionary_17() -> (ArithState<'static>, [u8; 4]) {
     (ArithState::new(&data[16..]).unwrap(), sdrat)
 }
 
-fn image(rows: &[impl AsRef<str>]) -> Jbig2Image {
+pub(super) fn image(rows: &[impl AsRef<str>]) -> Jbig2Image {
     let mut image = Jbig2Image::new(rows[0].as_ref().len() as u32, rows.len() as u32);
     for (y, line) in rows.iter().enumerate() {
         for (x, cell) in line.as_ref().chars().enumerate() {
@@ -381,6 +381,16 @@ fn tpgr_value(params: &RefinementRegionParams, x: i64, y: i64) -> Option<u8> {
 fn encode(params: &RefinementRegionParams, image: &Jbig2Image) -> Vec<u8> {
     let mut encoder = MqEncoder::new();
     let mut stats = vec![0; refinement_stats_size(params.gr_template)];
+    encode_into(&mut encoder, &mut stats, params, image);
+    encoder.flush()
+}
+
+pub(super) fn encode_into(
+    encoder: &mut MqEncoder,
+    stats: &mut [ArithCx],
+    params: &RefinementRegionParams,
+    image: &Jbig2Image,
+) {
     let mut ltp = false;
     for y in 0..i64::from(image.height) {
         if params.tpgron {
@@ -399,7 +409,6 @@ fn encode(params: &RefinementRegionParams, image: &Jbig2Image) -> Vec<u8> {
             encoder.encode(&mut stats[cx], pixel(image, x, y));
         }
     }
-    encoder.flush()
 }
 
 fn try_decode(

@@ -49,13 +49,21 @@ declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
   after it is composed) are not given back. The limit bounds what one decoder
   can make the allocator hand out, not what is alive at once.
 - Counted: the page bitmap, the bytes a page of unknown height's growth adds, every
-  generic and text region bitmap, symbol dictionary slots
-  (`n * size_of::<Option<Jbig2Image>>()`), each text region's IAID context
-  (`1 << SBSYMCODELEN` bytes), and, at module level, pattern slots and
-  pattern bitmaps. Not counted: the `page_out` clone of a finished page, and
-  the allocations #1 left out (the referred-to list, segment data), and the
-  MMR decoder's lists of changing elements, which #14 left out
-  (`mmr-decoding.md`).
+  generic and text region bitmap, symbol dictionary slots for the new and
+  the exported symbols (`n * size_of::<Option<Jbig2Image>>()` each), every
+  symbol bitmap a dictionary decodes or copies (direct, refined or
+  aggregated symbols, Huffman height class collective bitmaps, exported
+  input symbols), the bitmap of each refined symbol instance, the IAID
+  context of each text region and of each refinement/aggregate-coded
+  dictionary (`1 << SBSYMCODELEN` bytes), and, at module level, pattern
+  slots and pattern bitmaps. Not counted: the `page_out` clone of a finished
+  page, the allocations #1 left out (the referred-to list, segment data),
+  the MMR decoder's lists of changing elements, which #14 left out
+  (`mmr-decoding.md`), and the context tables whose size the stream does
+  not set: the GB contexts (at most 65,536 bytes, template 0), the GR
+  contexts (at most 8,192 bytes) and the integer decoders' contexts (512
+  bytes each), allocated once per region or dictionary
+  (`symbol-dictionary-decoding.md`, `text-region-decoding.md`).
 - The README, the `decode_with_limit` doc comment and the 0.3.0 CHANGELOG
   entry list these counted items; the README and the CHANGELOG add the
   globals stream, which only the functions that take globals read. The

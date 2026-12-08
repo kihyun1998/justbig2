@@ -20,10 +20,16 @@ crate.
   (SBHUFF = 1) and whose pattern dictionary and halftone region (segments 5
   and 6) the decoder skips (README, "Supported Segment Types" and
   "Limitations"); the decoder leaves a Huffman text region blank. Read from the
-  segment headers on 2026-12-07. So the tests check the page size, that some
+  segment headers on 2026-12-07. So those tests check the page size, that some
   pixel is black, that decoding twice or under a sufficient limit gives the
-  same pixels, and that feeding it one byte at a time gives a page; none
-  compares the pixels with Annex H's figures.
+  same pixels, and that feeding it one byte at a time gives a page.
+- `annex_h1_pages_2_and_3_carry_the_text_region_of_figure_h5` in
+  `src/tests/api.rs` compares page 3, and the text region's place on page
+  2, with Figure H.5 built from the figures Annex H.1 39) xxi) names
+  (`symbol-dictionary-decoding.md`).
+- `src/tests/symbol_dict.rs` decodes the symbol dictionaries (segments 0,
+  2, 9, 16 and 17) through the same `annex_h_segment_data` and compares
+  their symbols with Figures H.2, H.4 and H.12.
 - `annex_h1_mmr_generic_region_matches_its_arithmetic_twin` in
   `src/tests/mmr.rs` finds segment 4 (MMR) and segment 11 (arithmetic) with
   the crate's file and segment header parsers, decodes each generic region

@@ -76,8 +76,10 @@ hundred bytes can ask for gigabytes. The `*_with_limit` functions take a limit
 in bytes for one decode and fail with `Jbig2Error::LimitExceeded` before an
 allocation would pass it. The limit counts the page bitmap (the growth of a
 page of unknown height included), every generic and text region bitmap, symbol dictionary slots,
-each text region's symbol ID (IAID) context and, with globals, the globals
-stream too.
+every symbol bitmap a dictionary decodes or copies, each refined symbol
+instance, the symbol ID (IAID) context of each text region and
+refinement/aggregate-coded dictionary and, with globals, the globals stream
+too.
 
 ```rust
 const LIMIT: usize = 256 * 1024 * 1024;
@@ -136,9 +138,9 @@ let pixel = page.get_pixel(x, y);
 
 | Type | Segment | Status |
 |------|---------|--------|
-| 0 | Symbol Dictionary | Supported |
+| 0 | Symbol Dictionary | Supported (arithmetic; Huffman with the standard tables and no refinement/aggregate coding) |
 | 4 | Intermediate Text Region | Not yet decoded (skipped) |
-| 6, 7 | Text Region | Supported (arithmetic) |
+| 6, 7 | Text Region | Supported (arithmetic, refinement included) |
 | 16 | Pattern Dictionary | Not yet decoded (skipped) |
 | 20, 22, 23 | Halftone Region | Not yet decoded (skipped) |
 | 38, 39 | Generic Region | Supported |
@@ -151,8 +153,8 @@ let pixel = page.get_pixel(x, y);
 
 ## Limitations
 
-- **Huffman-coded text regions** — Only arithmetic coding path is implemented. Arithmetic coding is used by the vast majority of real-world JBIG2 files.
-- **Refinement inside text regions** — A glyph marked for refinement is placed as it is in its dictionary, without the refinement.
+- **Huffman-coded text regions** — Only arithmetic coding path is implemented. Arithmetic coding is used by the vast majority of real-world JBIG2 files. A Huffman-coded text region is left blank.
+- **Some symbol dictionaries** — An arithmetic-coded symbol dictionary that reuses the coding contexts of the one it refers to, a Huffman-coded one with refinement/aggregate coding, and one that selects a user-supplied Huffman table (code table segments are not decoded) fail with `Jbig2Error::UnsupportedFeature`.
 - **Color Palette segments (type 54)** — Not implemented. Defined in the spec but rarely used in practice.
 - **Intermediate Generic Region (type 36)** — Not implemented. Not seen in real-world files.
 - **12 adaptive template pixels (T.88 amendment 2)** — Not supported.

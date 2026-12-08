@@ -3,12 +3,20 @@
 //! A symbol dictionary contains an array of glyph bitmaps that can be
 //! referenced by text region segments for character placement.
 
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::arith::{ArithCx, ArithState};
+use crate::arith_int::ArithIntCtx;
 use crate::budget::Budget;
-use crate::error::Result;
-use crate::image::Jbig2Image;
+use crate::error::{Jbig2Error, Result};
+use crate::generic::{self, GenericRegionParams};
+use crate::huffman::{self, HuffmanState, HuffmanTable};
+use crate::image::{ComposeOp, Jbig2Image};
+use crate::mmr;
+use crate::refinement::{self, Refinement};
+use crate::text::{self, RefCorner, TextContexts, TextRegionParams};
 
 /// A symbol dictionary — an array of glyph images.
 #[derive(Debug, Clone)]
@@ -104,6 +112,10 @@ impl SymbolDictParams {
     /// Parse symbol dictionary flags from segment data.
     /// Returns (params, bytes consumed after region header).
     pub fn parse(data: &[u8]) -> Option<(Self, usize)> {
+        Self::parse_with_flags(data).map(|(params, _, offset)| (params, offset))
+    }
+
+    fn parse_with_flags(data: &[u8]) -> Option<(Self, u16, usize)> {
         // Minimum: 2 bytes flags + 4 bytes SDNUMEXSYMS + 4 bytes SDNUMNEWSYMS = 10
         if data.len() < 10 {
             return None;
@@ -169,11 +181,425 @@ impl SymbolDictParams {
                 sdrtemplate,
                 sdat,
                 sdrat,
-                sdnuminsyms: 0, // set by caller from referred segments
+                sdnuminsyms: 0,
                 sdnumnewsyms,
                 sdnumexsyms,
             },
+            flags,
             offset,
         ))
     }
+}
+
+pub(crate) fn decode_symbol_dictionary(
+    segment: &[u8],
+    input: &[&SymbolDict],
+    budget: &mut Budget,
+) -> Result<SymbolDict> {
+    let (mut params, flags, offset) = SymbolDictParams::parse_with_flags(segment)
+        .ok_or_else(|| Jbig2Error::InvalidData("symbol dictionary segment too short".into()))?;
+    let context_used = flags & 0x0100 != 0;
+    if context_used && params.sdhuff && !params.sdrefagg {
+        return Err(Jbig2Error::InvalidData(
+            "huffman-coded symbol dictionary using a bitmap coding context".into(),
+        ));
+    }
+    if context_used {
+        return Err(Jbig2Error::UnsupportedFeature(
+            "symbol dictionary using the bitmap coding context of another".into(),
+        ));
+    }
+    let tables = if params.sdhuff {
+        if params.sdrefagg {
+            return Err(Jbig2Error::UnsupportedFeature(
+                "huffman-coded symbol dictionary with refinement/aggregate coding".into(),
+            ));
+        }
+        Some(HuffmanTables::select(flags)?)
+    } else {
+        None
+    };
+    params.sdnuminsyms = total_symbols(input)?;
+    let n_input = params.sdnuminsyms;
+    let n_all = n_input.checked_add(params.sdnumnewsyms).ok_or_else(|| {
+        Jbig2Error::InvalidData("SDNUMINSYMS + SDNUMNEWSYMS overflows u32".into())
+    })?;
+    budget.charge_slots::<Option<Jbig2Image>>(
+        params.sdnumnewsyms,
+        "symbol dictionary size overflows",
+    )?;
+    let mut new: Vec<Option<Jbig2Image>> = Vec::with_capacity(params.sdnumnewsyms as usize);
+    let mut exported = SymbolDict::try_new(params.sdnumexsyms, budget)?;
+    let data = &segment[offset..];
+
+    let mut count: u32 = 0;
+    let mut take = |i: u32, new_symbols: &mut [Option<Jbig2Image>], budget: &mut Budget| {
+        if count == params.sdnumexsyms {
+            return Err(Jbig2Error::InvalidData(
+                "symbol dictionary exports more symbols than SDNUMEXSYMS".into(),
+            ));
+        }
+        let symbol = match i.checked_sub(n_input) {
+            None => {
+                let symbol = text::concatenated(input, i).ok_or_else(|| {
+                    Jbig2Error::InvalidData("exported input symbol is empty".into())
+                })?;
+                let mut copy = Jbig2Image::try_new(symbol.width, symbol.height, budget)?;
+                copy.data.copy_from_slice(&symbol.data);
+                copy
+            }
+            Some(j) => new_symbols[j as usize]
+                .take()
+                .ok_or_else(|| Jbig2Error::InternalError("new symbol exported twice".into()))?,
+        };
+        exported.set_glyph(count, symbol);
+        count += 1;
+        Ok(())
+    };
+    match tables {
+        Some(tables) => {
+            let end = huffman_symbols(&params, data, &tables, &mut new, budget)?;
+            let mut reader = HuffmanState::new(data.get(end..).unwrap_or_default());
+            export_runs(
+                n_all,
+                || huffman_number(&mut reader, &tables.exrunlength, "export run length"),
+                |i| take(i, &mut new, budget),
+            )?;
+        }
+        None if n_all == 0 => {}
+        None => {
+            let state = &mut ArithState::new(data)?;
+            let mut contexts = Contexts::new(&params, n_all, budget)?;
+            arithmetic_symbols(
+                &params,
+                state,
+                input,
+                n_input,
+                &mut contexts,
+                &mut new,
+                budget,
+            )?;
+            let iaex = &mut contexts.iaex;
+            export_runs(
+                n_all,
+                || text::number(iaex, state, "export run length"),
+                |i| take(i, &mut new, budget),
+            )?;
+        }
+    }
+    if count != params.sdnumexsyms {
+        return Err(Jbig2Error::InvalidData(
+            "symbol dictionary exports fewer symbols than SDNUMEXSYMS".into(),
+        ));
+    }
+    Ok(exported)
+}
+
+pub(crate) fn total_symbols(dicts: &[&SymbolDict]) -> Result<u32> {
+    dicts.iter().try_fold(0u32, |total, dict| {
+        total
+            .checked_add(dict.n_symbols())
+            .ok_or_else(|| Jbig2Error::InvalidData("symbol count overflows u32".into()))
+    })
+}
+
+fn export_runs(
+    n_all: u32,
+    mut run: impl FnMut() -> Result<i32>,
+    mut take: impl FnMut(u32) -> Result<()>,
+) -> Result<()> {
+    let mut index: u32 = 0;
+    let mut exporting = false;
+    let mut runs: u64 = 0;
+    while index < n_all {
+        if runs > u64::from(n_all) {
+            return Err(Jbig2Error::InvalidData(
+                "more export runs than the dictionary's symbols and one".into(),
+            ));
+        }
+        runs += 1;
+        let end = u32::try_from(run()?)
+            .ok()
+            .and_then(|run| index.checked_add(run))
+            .filter(|&end| end <= n_all)
+            .ok_or_else(|| {
+                Jbig2Error::InvalidData("export run outside the dictionary's symbols".into())
+            })?;
+        if exporting {
+            (index..end).try_for_each(&mut take)?;
+        }
+        index = end;
+        exporting = !exporting;
+    }
+    Ok(())
+}
+
+fn arithmetic_symbols(
+    params: &SymbolDictParams,
+    state: &mut ArithState,
+    input: &[&SymbolDict],
+    n_input: u32,
+    contexts: &mut Contexts,
+    new: &mut Vec<Option<Jbig2Image>>,
+    budget: &mut Budget,
+) -> Result<()> {
+    let mut height: u32 = 0;
+    let mut classes: u64 = 0;
+    while new.len() < params.sdnumnewsyms as usize {
+        another_height_class(params, &mut classes)?;
+        let dh = text::number(&mut contexts.iadh, state, "height class delta height")?;
+        height = text::size(height, dh, "height class")?;
+        let mut width: u32 = 0;
+        while let Some(dw) = contexts.iadw.decode(state)? {
+            more_symbols(params, new.len())?;
+            width = text::size(width, dw, "symbol")?;
+            let bitmap = match &mut contexts.coding {
+                Coding::Direct(gb) => direct(params, state, width, height, gb, budget)?,
+                Coding::RefinementAggregate(aggregate_contexts) => {
+                    let (iaai, text_contexts) = &mut **aggregate_contexts;
+                    let symbols = |id: u32| match id.checked_sub(n_input) {
+                        None => text::concatenated(input, id),
+                        Some(j) => new.get(j as usize).and_then(Option::as_ref),
+                    };
+                    let dimensions = (width, height);
+                    aggregate(
+                        params,
+                        state,
+                        symbols,
+                        dimensions,
+                        (iaai, text_contexts),
+                        budget,
+                    )?
+                }
+            };
+            new.push(Some(bitmap));
+        }
+    }
+    Ok(())
+}
+
+fn huffman_symbols(
+    params: &SymbolDictParams,
+    data: &[u8],
+    tables: &HuffmanTables,
+    new: &mut Vec<Option<Jbig2Image>>,
+    budget: &mut Budget,
+) -> Result<usize> {
+    let mut position = 0;
+    let mut height: u32 = 0;
+    let mut classes: u64 = 0;
+    while new.len() < params.sdnumnewsyms as usize {
+        another_height_class(params, &mut classes)?;
+        let mut reader = HuffmanState::new(data.get(position..).unwrap_or_default());
+        let dh = huffman_number(&mut reader, &tables.dh, "height class delta height")?;
+        height = text::size(height, dh, "height class")?;
+        let first = new.len();
+        let mut width: u32 = 0;
+        let mut total: u32 = 0;
+        loop {
+            let (dw, oob) = reader.get(&tables.dw)?;
+            if oob {
+                break;
+            }
+            more_symbols(params, new.len())?;
+            width = text::size(width, dw, "symbol")?;
+            total = total.checked_add(width).ok_or_else(|| {
+                Jbig2Error::InvalidData("height class wider than u32::MAX".into())
+            })?;
+            new.push(Some(Jbig2Image::try_new(width, height, budget)?));
+        }
+        let bmsize = huffman_number(&mut reader, &tables.bmsize, "height class bitmap size")?;
+        reader.align();
+        position += reader.offset();
+        let mut collective = Jbig2Image::try_new(total, height, budget)?;
+        let length = match bmsize {
+            0 => collective.data.len(),
+            n => usize::try_from(n)
+                .map_err(|_| Jbig2Error::InvalidData("negative height class bitmap size".into()))?,
+        };
+        let bitmap = data
+            .get(position..)
+            .and_then(|rest| rest.get(..length))
+            .ok_or_else(|| {
+                Jbig2Error::InvalidData("height class bitmap past the end of the data".into())
+            })?;
+        if bmsize == 0 {
+            collective.data.copy_from_slice(bitmap);
+        } else {
+            mmr::decode_generic_mmr(bitmap, &mut collective)?;
+        }
+        position += length;
+        let mut x: i64 = 0;
+        for symbol in new[first..].iter_mut().flatten() {
+            symbol.compose(&collective, -x, 0, ComposeOp::Replace)?;
+            x += i64::from(symbol.width);
+        }
+    }
+    Ok(position)
+}
+
+fn another_height_class(params: &SymbolDictParams, classes: &mut u64) -> Result<()> {
+    if *classes > u64::from(params.sdnumnewsyms) {
+        return Err(Jbig2Error::InvalidData(
+            "more height classes than SDNUMNEWSYMS and one".into(),
+        ));
+    }
+    *classes += 1;
+    Ok(())
+}
+
+fn more_symbols(params: &SymbolDictParams, decoded: usize) -> Result<()> {
+    if decoded == params.sdnumnewsyms as usize {
+        return Err(Jbig2Error::InvalidData(
+            "symbol dictionary holds more symbols than SDNUMNEWSYMS".into(),
+        ));
+    }
+    Ok(())
+}
+
+struct HuffmanTables {
+    dh: HuffmanTable,
+    dw: HuffmanTable,
+    bmsize: HuffmanTable,
+    exrunlength: HuffmanTable,
+}
+
+impl HuffmanTables {
+    fn select(flags: u16) -> Result<Self> {
+        let standard = |selection: u16, tables: [usize; 2], field: &str| match selection {
+            0 | 1 => huffman::build_standard_table(tables[usize::from(selection)]),
+            3 => Err(Jbig2Error::UnsupportedFeature(alloc::format!(
+                "user-supplied Huffman table for {field}"
+            ))),
+            _ => Err(Jbig2Error::InvalidData(alloc::format!(
+                "{field} selection 2, which T.88 does not permit"
+            ))),
+        };
+        if flags >> 6 & 1 != 0 {
+            return Err(Jbig2Error::UnsupportedFeature(
+                "user-supplied Huffman table for SDHUFFBMSIZE".into(),
+            ));
+        }
+        let table_b1 = huffman::build_standard_table(0)?;
+        Ok(HuffmanTables {
+            dh: standard(flags >> 2 & 3, [3, 4], "SDHUFFDH")?,
+            dw: standard(flags >> 4 & 3, [1, 2], "SDHUFFDW")?,
+            bmsize: table_b1.clone(),
+            exrunlength: table_b1,
+        })
+    }
+}
+
+fn huffman_number(reader: &mut HuffmanState, table: &HuffmanTable, what: &str) -> Result<i32> {
+    match reader.get(table)? {
+        (value, false) => Ok(value),
+        (_, true) => Err(Jbig2Error::InvalidData(alloc::format!(
+            "out-of-band value for {what}"
+        ))),
+    }
+}
+
+struct Contexts {
+    iadh: ArithIntCtx,
+    iadw: ArithIntCtx,
+    iaex: ArithIntCtx,
+    coding: Coding,
+}
+
+enum Coding {
+    Direct(Vec<ArithCx>),
+    RefinementAggregate(Box<(ArithIntCtx, TextContexts)>),
+}
+
+impl Contexts {
+    fn new(params: &SymbolDictParams, n_all: u32, budget: &mut Budget) -> Result<Self> {
+        let coding = if params.sdrefagg {
+            let text = TextContexts::new(text::symbol_code_length(n_all), budget)?;
+            Coding::RefinementAggregate(Box::new((ArithIntCtx::new(), text)))
+        } else {
+            Coding::Direct(vec![0; generic::stats_size(params.sdtemplate)])
+        };
+        Ok(Contexts {
+            iadh: ArithIntCtx::new(),
+            iadw: ArithIntCtx::new(),
+            iaex: ArithIntCtx::new(),
+            coding,
+        })
+    }
+}
+
+fn direct(
+    params: &SymbolDictParams,
+    state: &mut ArithState,
+    width: u32,
+    height: u32,
+    gb: &mut [ArithCx],
+    budget: &mut Budget,
+) -> Result<Jbig2Image> {
+    let generic = GenericRegionParams {
+        mmr: false,
+        gb_template: params.sdtemplate,
+        tpgdon: false,
+        use_skip: false,
+        ext_template: false,
+        gbat: params.sdat,
+    };
+    let mut bitmap = Jbig2Image::try_new(width, height, budget)?;
+    generic::decode_generic_region(&generic, state, &mut bitmap, gb)?;
+    Ok(bitmap)
+}
+
+fn aggregate<'s>(
+    params: &SymbolDictParams,
+    state: &mut ArithState,
+    symbols: impl Fn(u32) -> Option<&'s Jbig2Image>,
+    (width, height): (u32, u32),
+    (iaai, contexts): (&mut ArithIntCtx, &mut TextContexts),
+    budget: &mut Budget,
+) -> Result<Jbig2Image> {
+    let instances = text::number(iaai, state, "number of symbol instances")?;
+    let mut bitmap = Jbig2Image::try_new(width, height, budget)?;
+    match instances {
+        1 => {
+            let id = contexts.iaid.decode(state)?;
+            let symbol = symbols(id).ok_or_else(|| {
+                Jbig2Error::InvalidData("symbol ID names no symbol decoded so far".into())
+            })?;
+            let dx = text::number(&mut contexts.iardx, state, "refinement X offset")?;
+            let dy = text::number(&mut contexts.iardy, state, "refinement Y offset")?;
+            let reference = Refinement {
+                template: params.sdrtemplate,
+                bitmap: symbol,
+                dx: i64::from(dx),
+                dy: i64::from(dy),
+                tpgron: false,
+                grat: params.sdrat,
+            };
+            let gr = contexts.gr(params.sdrtemplate);
+            refinement::decode_refinement(&reference, state, &mut bitmap, gr)?;
+        }
+        n if n > 1 => {
+            let region = TextRegionParams {
+                sbhuff: false,
+                sbrefine: true,
+                sbdefpixel: false,
+                sbcombop: ComposeOp::Or,
+                transposed: false,
+                refcorner: RefCorner::TopLeft,
+                sbdsoffset: 0,
+                sbnuminstances: n as u32,
+                logsbstrips: 0,
+                sbstrips: 1,
+                sbrtemplate: params.sdrtemplate,
+                sbrat: params.sdrat,
+            };
+            text::decode_text(&region, state, &mut bitmap, symbols, contexts, budget)?;
+        }
+        _ => {
+            return Err(Jbig2Error::InvalidData(
+                "aggregation of fewer than one symbol instance".into(),
+            ))
+        }
+    }
+    Ok(bitmap)
 }

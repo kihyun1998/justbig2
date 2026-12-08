@@ -17,9 +17,11 @@ read from pages 28 to 32 of the PDF rendered with `pypdfium2`.
   `GB0011100101` for Figure 10. The AT pixels take the places Figures 3(a),
   4, 5 and 6 give them nominally.
 - The order matters only where invocations share contexts: the symbols of
-  one symbol dictionary (6.5.5) and the bitplanes of one gray-scale image
-  (C.5). The decoder decodes neither yet: `grep -rn decode_generic_region
-  src --include=*.rs` outside `src/tests/` shows what calls the module.
+  one symbol dictionary (6.5.5), which share their GB contexts
+  (`symbol-dictionary-decoding.md`), and the bitplanes of one gray-scale
+  image (C.5), which the decoder does not decode yet (#4).
+  `grep -rn decode_generic_region src --include=*.rs` outside `src/tests/`
+  shows what calls the module.
 - The context for SLTP is Figures 8 to 11 gathered in the same order:
   `0b10011_0110010_0101`, `0b0011_110010_101`, `0b001_11001_01` and
   `0b011001_0101`, one group per template row. Figure 10 gathered so is
@@ -68,9 +70,9 @@ read from pages 28 to 32 of the PDF rendered with `pypdfium2`.
   pattern dictionary with GBATX1 = -HDPW, and HDPW is a one-byte field from
   1 to 255 (7.4.4.1.2). From 129 up, -HDPW is outside Figure 7's range of
   -128 to 127 and outside what `gbat` (`i8`) holds, so the module cannot
-  decode such a dictionary. Nothing reaches it yet: only the immediate
-  generic region calls `decode_generic_region`, and pattern dictionaries
-  are not decoded (#4). A caller of that kind needs the check to move to
+  decode such a dictionary. Nothing reaches it yet, since pattern
+  dictionaries are not decoded (#4): the `grep` above shows the callers. A
+  caller of that kind needs the check to move to
   where the AT flags of 7.4.6.3 are read, and a wider `gbat`.
 
 ## What it does not decode

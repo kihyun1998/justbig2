@@ -13,7 +13,8 @@ callers in `src/page.rs`, `src/text.rs` and `src/halftone.rs`; issue #6).
 - Callers pass their coordinates without narrowing: a region's `x` and `y`
   (`u32`, from the region segment information) widened with `i64::from`, a
   halftone grid position as the `i64` it is computed in, a text glyph's
-  placement (`i32`) widened.
+  placement computed in `i128` and clamped to `i64`
+  (`text-region-decoding.md`).
 - A region outside the page, `x` or `y` above `i32::MAX` included, is clipped
   away, not an error. This is the maintainer's decision (#6), made against two
   alternatives: an `InvalidData` error, and reading T.88 first.

@@ -2,12 +2,16 @@
 //!
 //! Places glyph instances from symbol dictionaries onto an output image.
 
-use crate::arith::ArithState;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::arith::{ArithCx, ArithState};
 use crate::arith_iaid::ArithIaidCtx;
 use crate::arith_int::ArithIntCtx;
 use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
 use crate::image::{ComposeOp, Jbig2Image};
+use crate::refinement::{self, Refinement};
 use crate::symbol_dict::SymbolDict;
 
 /// Reference corner for glyph placement.
@@ -136,7 +140,21 @@ impl TextRegionParams {
     }
 }
 
-/// Decode a text region using arithmetic coding (6.4.5).
+/// Decodes an arithmetic-coded text region as T.88 6.4.5 does, into
+/// `image`, whose width and height are SBW and SBH. SBSYMS is the
+/// concatenation of `dicts`, of which the first `sbnumsyms` symbols are
+/// SBNUMSYMS, and SBSYMCODELEN is ⌈log2 SBNUMSYMS⌉ (T.88 Table 34). Every
+/// arithmetic context starts at zero (7.4.3.2 step 3).
+///
+/// Fails with [`Jbig2Error::UnsupportedFeature`] when `params.sbhuff` is
+/// set, and with [`Jbig2Error::InvalidData`] where the data is not a text
+/// region T.88 6.4 can decode: an out-of-band value where a number is
+/// coded, a symbol ID that names no symbol of SBSYMS (an empty slot of a
+/// dictionary included), more symbol instances than SBNUMINSTANCES, a
+/// negative CURT (Table 11 makes it unsigned), a refinement indicator other
+/// than 0 or 1, a refined bitmap of negative
+/// size, or a refinement that `refinement::decode_refinement_region`
+/// refuses.
 pub fn decode_text_region(
     params: &TextRegionParams,
     as_: &mut ArithState,
@@ -167,147 +185,214 @@ pub(crate) fn decode_text_region_with_budget(
             "huffman text region decoding".into(),
         ));
     }
-
-    // Fill default pixel
-    if params.sbdefpixel {
-        image.clear(1);
-    }
-
-    // Create arithmetic contexts
-    let mut iadt = ArithIntCtx::new();
-    let mut iafs = ArithIntCtx::new();
-    let mut iads = ArithIntCtx::new();
-    let mut iait = ArithIntCtx::new();
-    let mut iari = ArithIntCtx::new();
-
-    let sbsymcodelen = {
-        let mut n = 0u8;
-        while (1u64 << n) < sbnumsyms as u64 {
-            n += 1;
+    let mut contexts = TextContexts::new(symbol_code_length(sbnumsyms), budget)?;
+    let symbols = |id: u32| {
+        if id >= sbnumsyms {
+            return None;
         }
-        n
+        concatenated(dicts, id)
     };
-    let mut iaid = ArithIaidCtx::new_with_budget(sbsymcodelen, budget)?;
-
-    let mut stript: i32 = 0;
-    let mut firsts: i32 = 0;
-    let mut ninstances: u32 = 0;
-
-    // 6.4.5 (3)
-    while ninstances < params.sbnuminstances {
-        // 6.4.5 (3b): Decode DT
-        let dt = iadt.decode(as_)?.unwrap_or(0);
-        stript += dt * params.sbstrips as i32;
-
-        let mut first_s = true;
-        let mut curs: i32 = 0;
-
-        // 6.4.5 (3c): Inner loop — symbols within strip
-        loop {
-            if first_s {
-                // 6.4.7: First S
-                let dfs = iafs.decode(as_)?.unwrap_or(0);
-                firsts += dfs;
-                curs = firsts;
-                first_s = false;
-            } else {
-                // 6.4.8: Subsequent S
-                match iads.decode(as_)? {
-                    None => break, // OOB → end of strip
-                    Some(ids) => {
-                        curs += ids + params.sbdsoffset;
-                    }
-                }
-            }
-
-            // 6.4.9: T within strip
-            let curt = if params.sbstrips == 1 {
-                0i32
-            } else {
-                iait.decode(as_)?.unwrap_or(0)
-            };
-            let t = stript + curt;
-
-            // 6.4.10: Symbol ID
-            let id = iaid.decode(as_)?;
-
-            // Look up glyph
-            let ib = lookup_glyph(dicts, id);
-
-            // 6.4.11: Refinement check (simplified — skip actual refinement)
-            let ri = if params.sbrefine {
-                iari.decode(as_)?.unwrap_or(0) != 0
-            } else {
-                false
-            };
-            let _ = ri; // TODO: actual refinement
-
-            // 6.4.11 (6): Pre-placement S adjustment
-            if let Some(ref g) = ib {
-                if !params.transposed && params.refcorner as u8 > 1 {
-                    curs += g.width as i32 - 1;
-                } else if params.transposed && (params.refcorner as u8 & 1) == 0 {
-                    curs += g.height as i32 - 1;
-                }
-            }
-
-            let s = curs;
-
-            // 6.4.11 (8): Compute final (x, y)
-            if let Some(ref g) = ib {
-                let (x, y) = compute_placement(params, s, t, g.width, g.height);
-                image.compose(g, i64::from(x), i64::from(y), params.sbcombop)?;
-            }
-
-            // 6.4.11 (10): Post-placement S adjustment
-            if let Some(ref g) = ib {
-                if !params.transposed && (params.refcorner as u8) < 2 {
-                    curs += g.width as i32 - 1;
-                } else if params.transposed && (params.refcorner as u8 & 1) != 0 {
-                    curs += g.height as i32 - 1;
-                }
-            }
-
-            ninstances += 1;
-            if ninstances >= params.sbnuminstances {
-                break;
-            }
-        }
-    }
-
-    Ok(())
+    decode_text(params, as_, image, symbols, &mut contexts, budget)
 }
 
-/// Look up a glyph across concatenated dictionaries.
-fn lookup_glyph(dicts: &[&SymbolDict], id: u32) -> Option<Jbig2Image> {
-    let mut remaining = id;
+pub(crate) fn symbol_code_length(sbnumsyms: u32) -> u8 {
+    match sbnumsyms {
+        0 | 1 => 0,
+        n => (32 - (n - 1).leading_zeros()) as u8,
+    }
+}
+
+pub(crate) fn concatenated<'a>(dicts: &[&'a SymbolDict], mut id: u32) -> Option<&'a Jbig2Image> {
     for dict in dicts {
-        if remaining < dict.n_symbols() {
-            return dict.glyph(remaining).cloned();
+        match id.checked_sub(dict.n_symbols()) {
+            Some(rest) => id = rest,
+            None => return dict.glyph(id),
         }
-        remaining -= dict.n_symbols();
     }
     None
 }
 
-/// Compute final (x, y) placement from S, T, TRANSPOSED, and REFCORNER.
-fn compute_placement(params: &TextRegionParams, s: i32, t: i32, w: u32, h: u32) -> (i32, i32) {
-    let w = w as i32;
-    let h = h as i32;
+pub(crate) struct TextContexts {
+    pub(crate) iadt: ArithIntCtx,
+    pub(crate) iafs: ArithIntCtx,
+    pub(crate) iads: ArithIntCtx,
+    pub(crate) iait: ArithIntCtx,
+    pub(crate) iari: ArithIntCtx,
+    pub(crate) iardw: ArithIntCtx,
+    pub(crate) iardh: ArithIntCtx,
+    pub(crate) iardx: ArithIntCtx,
+    pub(crate) iardy: ArithIntCtx,
+    pub(crate) iaid: ArithIaidCtx,
+    pub(crate) gr: Vec<ArithCx>,
+}
 
-    if !params.transposed {
-        match params.refcorner {
-            RefCorner::TopLeft => (s, t),
-            RefCorner::TopRight => (s - w + 1, t),
-            RefCorner::BottomLeft => (s, t - h + 1),
-            RefCorner::BottomRight => (s - w + 1, t - h + 1),
+impl TextContexts {
+    pub(crate) fn new(sbsymcodelen: u8, budget: &mut Budget) -> Result<Self> {
+        Ok(TextContexts {
+            iadt: ArithIntCtx::new(),
+            iafs: ArithIntCtx::new(),
+            iads: ArithIntCtx::new(),
+            iait: ArithIntCtx::new(),
+            iari: ArithIntCtx::new(),
+            iardw: ArithIntCtx::new(),
+            iardh: ArithIntCtx::new(),
+            iardx: ArithIntCtx::new(),
+            iardy: ArithIntCtx::new(),
+            iaid: ArithIaidCtx::new_with_budget(sbsymcodelen, budget)?,
+            gr: Vec::new(),
+        })
+    }
+
+    pub(crate) fn gr(&mut self, template: u8) -> &mut [ArithCx] {
+        let size = refinement::refinement_stats_size(template);
+        if self.gr.len() < size {
+            self.gr = vec![0; size];
         }
-    } else {
-        match params.refcorner {
-            RefCorner::TopLeft => (t, s),
-            RefCorner::TopRight => (t - w + 1, s),
-            RefCorner::BottomLeft => (t, s - h + 1),
-            RefCorner::BottomRight => (t - w + 1, s - h + 1),
+        &mut self.gr
+    }
+}
+
+pub(crate) fn number(decoder: &mut ArithIntCtx, state: &mut ArithState, what: &str) -> Result<i32> {
+    decoder
+        .decode(state)?
+        .ok_or_else(|| Jbig2Error::InvalidData(alloc::format!("out-of-band value for {what}")))
+}
+
+pub(crate) fn decode_text<'s>(
+    params: &TextRegionParams,
+    state: &mut ArithState,
+    image: &mut Jbig2Image,
+    symbols: impl Fn(u32) -> Option<&'s Jbig2Image>,
+    contexts: &mut TextContexts,
+    budget: &mut Budget,
+) -> Result<()> {
+    image.clear(u8::from(params.sbdefpixel));
+    let right = matches!(
+        params.refcorner,
+        RefCorner::TopRight | RefCorner::BottomRight
+    );
+    let bottom = matches!(
+        params.refcorner,
+        RefCorner::BottomLeft | RefCorner::BottomRight
+    );
+    let strips = i128::from(params.sbstrips);
+    let mut stript = -i128::from(number(&mut contexts.iadt, state, "initial STRIPT")?) * strips;
+    let mut firsts: i128 = 0;
+    let mut instances: u32 = 0;
+    while instances != params.sbnuminstances {
+        stript += i128::from(number(&mut contexts.iadt, state, "strip delta T")?) * strips;
+        let mut curs = 0;
+        let mut first = true;
+        loop {
+            if first {
+                firsts += i128::from(number(&mut contexts.iafs, state, "first S")?);
+                curs = firsts;
+                first = false;
+            } else {
+                match contexts.iads.decode(state)? {
+                    Some(ids) => curs += i128::from(ids) + i128::from(params.sbdsoffset),
+                    None => break,
+                }
+            }
+            if instances == params.sbnuminstances {
+                return Err(Jbig2Error::InvalidData(
+                    "text region holds more symbol instances than SBNUMINSTANCES".into(),
+                ));
+            }
+            let curt = if params.sbstrips == 1 {
+                0
+            } else {
+                number(&mut contexts.iait, state, "symbol instance T")?
+            };
+            if curt < 0 {
+                return Err(Jbig2Error::InvalidData(
+                    "negative symbol instance T (CURT)".into(),
+                ));
+            }
+            let ti = stript + i128::from(curt);
+            let id = contexts.iaid.decode(state)?;
+            let symbol = symbols(id).ok_or_else(|| {
+                Jbig2Error::InvalidData("symbol ID names no symbol of the text region".into())
+            })?;
+            let refine = params.sbrefine
+                && match number(&mut contexts.iari, state, "refinement indicator")? {
+                    0 => false,
+                    1 => true,
+                    _ => {
+                        return Err(Jbig2Error::InvalidData(
+                            "refinement indicator other than 0 or 1".into(),
+                        ))
+                    }
+                };
+            let refined;
+            let bitmap = if refine {
+                refined = refine_instance(params, state, symbol, contexts, budget)?;
+                &refined
+            } else {
+                symbol
+            };
+            let (w, h) = (i128::from(bitmap.width), i128::from(bitmap.height));
+            if !params.transposed && right {
+                curs += w - 1;
+            } else if params.transposed && bottom {
+                curs += h - 1;
+            }
+            let si = curs;
+            let (x, y) = if params.transposed {
+                (ti, si)
+            } else {
+                (si, ti)
+            };
+            let x = if right { x - (w - 1) } else { x };
+            let y = if bottom { y - (h - 1) } else { y };
+            image.compose(bitmap, clamp(x), clamp(y), params.sbcombop)?;
+            if !params.transposed && !right {
+                curs += w - 1;
+            } else if params.transposed && !bottom {
+                curs += h - 1;
+            }
+            instances += 1;
         }
     }
+    Ok(())
+}
+
+fn refine_instance(
+    params: &TextRegionParams,
+    state: &mut ArithState,
+    symbol: &Jbig2Image,
+    contexts: &mut TextContexts,
+    budget: &mut Budget,
+) -> Result<Jbig2Image> {
+    let rdw = number(&mut contexts.iardw, state, "refinement delta width")?;
+    let rdh = number(&mut contexts.iardh, state, "refinement delta height")?;
+    let rdx = number(&mut contexts.iardx, state, "refinement X offset")?;
+    let rdy = number(&mut contexts.iardy, state, "refinement Y offset")?;
+    let what = "refined symbol instance";
+    let mut bitmap = Jbig2Image::try_new(
+        size(symbol.width, rdw, what)?,
+        size(symbol.height, rdh, what)?,
+        budget,
+    )?;
+    let reference = Refinement {
+        template: params.sbrtemplate,
+        bitmap: symbol,
+        dx: i64::from(rdw).div_euclid(2) + i64::from(rdx),
+        dy: i64::from(rdh).div_euclid(2) + i64::from(rdy),
+        tpgron: false,
+        grat: params.sbrat,
+    };
+    let gr = contexts.gr(params.sbrtemplate);
+    refinement::decode_refinement(&reference, state, &mut bitmap, gr)?;
+    Ok(bitmap)
+}
+
+pub(crate) fn size(base: u32, delta: i32, what: &str) -> Result<u32> {
+    u32::try_from(i64::from(base) + i64::from(delta)).map_err(|_| {
+        Jbig2Error::InvalidData(alloc::format!("{what} of negative or too large size"))
+    })
+}
+
+fn clamp(value: i128) -> i64 {
+    i64::try_from(value).unwrap_or(if value < 0 { i64::MIN } else { i64::MAX })
 }

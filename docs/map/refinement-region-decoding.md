@@ -87,9 +87,16 @@ pages 34 to 36 of the PDF (0-based page indexes 33 to 35) rendered with
 - Neither uses TPGRON: Tables 12 and 18 set it to 0 for refinement inside
   text regions and symbol dictionaries.
 - `vendor/t88-conformance/` reaches no refinement: no stream has a segment
-  of type 40, 42 or 43, and the decoder skips the refinement inside
-  `codeStreamTest1_TT5` (aggregate symbols), `codeStreamTest2_TT6` and
-  `codeStreamTest3_TT8` (refined text instances) (2026-12-08).
+  of type 40, 42 or 43, and the streams with refinement inside a symbol
+  dictionary or a text region (`codeStreamTest1_TT5`,
+  `codeStreamTest2_TT6`, `codeStreamTest3_TT8`) fail before it
+  (`symbol-dictionary-decoding.md`, 2026-12-08).
+- Refinement inside a text region or a symbol dictionary goes through
+  `refinement::decode_refinement` (`grep -rn decode_refinement src
+  --include=*.rs` outside `src/tests/` shows the callers), which borrows
+  the reference bitmap, so it does not copy the symbol it refines.
+  `decode_refinement_region`, the public entry, keeps its signature and
+  owns the reference in `RefinementRegionParams`.
 - The test encoder in `src/tests/refinement.rs` gathers each template from
   strings drawn after Figures 12 to 16 and encodes with `MqEncoder`;
   `decodes_what_the_test_encoder_wrote` round-trips 800 random regions with

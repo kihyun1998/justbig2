@@ -1,4 +1,8 @@
+use super::generic::{rows, FIGURE_H4_A, FIGURE_H4_B};
+use super::refinement::image;
+use super::symbol_dict::FIGURE_H2;
 use crate::header::MAGIC;
+use crate::image::{ComposeOp, Jbig2Image};
 use crate::{decode, decode_embedded, Decoder, Page};
 
 #[test]
@@ -84,4 +88,37 @@ fn decode_returns_empty_on_no_pages() {
     buf.push(0x03); // sequential, pages unknown
     let pages = decode(&buf).unwrap();
     assert!(pages.is_empty());
+}
+
+fn figure_h5() -> Vec<String> {
+    let mut region = Jbig2Image::new(37, 8);
+    for (rows, x) in [
+        (&FIGURE_H4_A[..], 0),
+        (&FIGURE_H4_B[..], 8),
+        (&FIGURE_H2[..], 16),
+        (&FIGURE_H4_B[..], 23),
+        (&FIGURE_H4_A[..], 31),
+    ] {
+        region.compose(&image(rows), x, 0, ComposeOp::Or).unwrap();
+    }
+    rows(&region)
+}
+
+fn page_rows(page: &Page, (left, top): (u32, u32), (width, height): (u32, u32)) -> Vec<String> {
+    (top..top + height)
+        .map(|y| {
+            (left..left + width)
+                .map(|x| if page.get_pixel(x, y) == 1 { '#' } else { '.' })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn annex_h1_pages_2_and_3_carry_the_text_region_of_figure_h5() {
+    let pages = decode(include_bytes!("../../tests/fixtures/annex-h.jbig2")).unwrap();
+    assert_eq!(pages.len(), 3);
+    assert_eq!((pages[2].width, pages[2].height), (37, 8));
+    assert_eq!(page_rows(&pages[2], (0, 0), (37, 8)), figure_h5(), "page 3");
+    assert_eq!(page_rows(&pages[1], (4, 1), (37, 8)), figure_h5(), "page 2");
 }

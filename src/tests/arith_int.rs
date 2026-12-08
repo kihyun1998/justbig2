@@ -87,7 +87,11 @@ fn encode_sv(encoder: &mut MqEncoder, contexts: &mut [ArithCx; 512], s: u8, v: u
     }
 }
 
-fn encode_value(encoder: &mut MqEncoder, contexts: &mut [ArithCx; 512], value: Option<i32>) {
+pub(super) fn encode_value(
+    encoder: &mut MqEncoder,
+    contexts: &mut [ArithCx; 512],
+    value: Option<i32>,
+) {
     match value {
         None => encode_sv(encoder, contexts, 1, 0),
         Some(v) if v < 0 => encode_sv(encoder, contexts, 1, u64::from(v.unsigned_abs())),
