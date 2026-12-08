@@ -55,7 +55,7 @@ fn decode(params: &GenericRegionParams, data: &[u8], width: u32, height: u32) ->
     image
 }
 
-fn rows(image: &Jbig2Image) -> Vec<String> {
+pub(super) fn rows(image: &Jbig2Image) -> Vec<String> {
     (0..image.height).map(|y| row(image, y)).collect()
 }
 
@@ -302,9 +302,11 @@ fn annex_h1_generic_region_decodes_to_figure_h6() {
     assert_eq!(rows(&image), figure_h6);
 }
 
-const FIGURE_H4_A: [&str; 6] = [".####.", "#....#", "#.....", "#.....", "#....#", ".####."];
+pub(super) const FIGURE_H4_A: [&str; 6] =
+    [".####.", "#....#", "#.....", "#.....", "#....#", ".####."];
 
-const FIGURE_H4_B: [&str; 6] = [".####.", ".....#", ".#####", "#....#", "#....#", ".#####"];
+pub(super) const FIGURE_H4_B: [&str; 6] =
+    [".####.", ".....#", ".#####", "#....#", "#....#", ".#####"];
 
 struct SymbolDictionary {
     state: ArithState<'static>,
@@ -424,15 +426,16 @@ fn template_pixels(template: u8, gbat: &[i8; 8]) -> Vec<(i64, i64)> {
 }
 
 fn sltp_context(template: u8) -> usize {
-    let figure = &SLTP_FIGURES[usize::from(template)];
+    figure_bits(SLTP_FIGURES[usize::from(template)].concat().chars())
+}
+
+pub(super) fn figure_bits(figure: impl Iterator<Item = char>) -> usize {
     figure
-        .concat()
-        .chars()
         .filter(|c| matches!(c, '0' | '1'))
         .fold(0, |cx, c| cx << 1 | usize::from(c == '1'))
 }
 
-fn pixel(image: &Jbig2Image, x: i64, y: i64) -> u8 {
+pub(super) fn pixel(image: &Jbig2Image, x: i64, y: i64) -> u8 {
     match (u32::try_from(x), u32::try_from(y)) {
         (Ok(x), Ok(y)) => image.get_pixel(x, y),
         _ => 0,
@@ -469,7 +472,7 @@ fn encode(params: &GenericRegionParams, image: &Jbig2Image) -> Vec<u8> {
     encoder.flush()
 }
 
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -479,11 +482,11 @@ impl Rng {
         self.0
     }
 
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
 
-    fn at_pixel(&mut self) -> (i8, i8) {
+    pub(super) fn at_pixel(&mut self) -> (i8, i8) {
         loop {
             let (x, y) = if self.below(2) == 0 {
                 (self.below(9) as i8 - 4, -(self.below(3) as i8))

@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A generic region whose AT pixel lies outside the field ITU-T T.88 Figure 7 allows (on or right of the pixel being decoded in its row, or in a row below it) is an `InvalidData` error instead of being decoded and returned as `Ok`
 - `generic::decode_generic_region()` returns `InternalError` when the context slice is shorter than `generic::stats_size()` gives for the template, instead of panicking once a context past the end of the slice came up
 - `GenericRegionParams` has an `ext_template` field, read from bit 4 (EXTTEMPLATE) of the generic region segment flags, and `GenericRegionParams::parse()` gives 32 AT flag bytes for template 0 with EXTTEMPLATE. A generic region with template 0 and EXTTEMPLATE is an `UnsupportedFeature` error, instead of being decoded with its AT flags read 24 bytes short to a wrong bitmap returned as `Ok`
+- A refinement region whose GRTEMPLATE is above 1, or whose AT pixel RA1 lies outside the field ITU-T T.88 Figure 7 allows, is an `InvalidData` error, and a context slice shorter than `refinement::refinement_stats_size()` gives is an `InternalError`, instead of being decoded and returned as `Ok` or panicking. RA2 may lie anywhere, as T.88 6.3.5.3 allows
 
 ### Fixed
 - The row stride no longer overflows for widths above `u32::MAX - 7`
@@ -52,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `huffman::parse_user_table()` ends a code table's lines once a line's range reaches past `i32::MAX`, as ITU-T T.88 B.2 step 5 says, instead of panicking in a debug build and, in a release build, wrapping and reading more lines
 - A generic region with template 2 or 3 and its AT pixel away from its nominal place decoded to a wrong bitmap: the pattern dictionary bitmap of T.88 Annex H.1 (segment 12, template 3, A1 at (-4, 0)) came out with its last three rows wrong, and now decodes to Figure H.7. Generic region decoding was rewritten from T.88 6.2.5
 - A generic region with typical prediction (TPGDON) decoded differently from what an encoder following T.88 6.2.5 and E.2 writes: with every template where pixels fall in the context SLTP is decoded in, and with templates 1 to 3 in other regions too (of 200 random regions each, 3, 140 and 135)
+- A refinement region with typical prediction (TPGRON) and template 1 decoded differently from what ITU-T T.88 6.3.5.6 gives (of 2,000 random regions up to 30x10, 212), and was returned as `Ok`. Refinement region decoding was rewritten from T.88 6.3
+- `refinement::decode_refinement_region()` takes reference offsets up to the ends of `i32` instead of panicking with an overflow in a debug build
 - A halftone pattern whose grid position is beyond the `i32` range is clipped instead of wrapping to another place
 - The README no longer lists pattern dictionary, halftone, refinement, code table and intermediate text region segments as supported: the decoder skips them
 

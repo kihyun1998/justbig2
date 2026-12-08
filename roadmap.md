@@ -214,15 +214,15 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 
 ### Step 7.1 — Refinement Template 0 & 1
 
-- Template 0: 13픽셀 컨텍스트 (현재 3 + 참조 10)
-- Template 1: 10픽셀 컨텍스트
-- GRAT adaptive 파라미터
+- Template 0: 13픽셀 컨텍스트 (영역 4 + 참조 9, T.88 Figure 12)
+- Template 1: 10픽셀 컨텍스트 (영역 4 + 참조 6, T.88 Figure 13)
+- GRAT adaptive 파라미터: RA1은 Figure 7 범위만, RA2는 어디든
 
-**테스트:** `tests::refinement::template0_refine`, `template1_refine`, `template0_deterministic`, `with_offset`, `stats_size_values`
+**테스트:** `tests::refinement::template0_refine`, `template1_refine`, `template0_deterministic`, `with_offset`, `stats_size_values`, `annex_h1_symbol_dictionary_refines_figure_h12_a_into_b`, `annex_h1_text_region_refines_figure_h12_b_into_h2`, `decodes_what_the_test_encoder_wrote`, `every_pixel_of_the_region_is_written`, `a_template_above_1_is_invalid_data`, `too_few_contexts_is_an_internal_error`, `ra1_outside_figure_7_is_invalid_data`, `ra1_anywhere_in_figure_7_and_ra2_anywhere_are_accepted`, `grat_is_not_read_by_template_1`
 
 ### Step 7.2 — TPGRON (Typical Prediction)
 
-**테스트:** `tests::refinement::tpgron_prediction`, `tpgron_template0`, `tpgron_implicit_value_uniform_ref`
+**테스트:** `tests::refinement::tpgron_prediction`, `tpgron_template0`, `tpgron_implicit_value_uniform_ref`, `tpgron_predicts_pixels_whose_reference_neighbourhood_is_uniform`, `tpgron_reads_the_reference_outside_its_bounds_as_0`, `tpgron_decodes_a_pixel_whose_neighbourhood_is_not_uniform`, `tpgron_predicts_rows_in_the_test_encoder_data`, `the_sltp_contexts_are_figures_14_and_15_gathered_as_the_template_is`, `pixels_decoded_in_the_sltp_context_share_it_with_sltp`
 
 ---
 
