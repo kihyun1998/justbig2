@@ -74,8 +74,8 @@ decoder.write(&stream)?;
 The input declares the sizes the decoder allocates, so a stream of a few
 hundred bytes can ask for gigabytes. The `*_with_limit` functions take a limit
 in bytes for one decode and fail with `Jbig2Error::LimitExceeded` before an
-allocation would pass it. The limit counts the page bitmap (striped growth
-included), every generic and text region bitmap, symbol dictionary slots,
+allocation would pass it. The limit counts the page bitmap (the growth of a
+page of unknown height included), every generic and text region bitmap, symbol dictionary slots,
 each text region's symbol ID (IAID) context and, with globals, the globals
 stream too.
 
@@ -114,6 +114,9 @@ while let Some(page) = decoder.page() {
     // process page
 }
 ```
+
+Once `write()` returns an error, every later `write()` returns the same error
+and decodes nothing more; pages completed before it can still be taken.
 
 ### Page struct
 

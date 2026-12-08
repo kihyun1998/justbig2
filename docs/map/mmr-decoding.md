@@ -87,7 +87,8 @@ How `src/mmr.rs` reads MMR-coded data. It was written in #14 from ITU-T T.88
   and pixels decoded past a malformed code, returned as `Ok`, hide the
   corruption from the caller.
 - A region that fails this way fails the whole decode: `Decoder::write`
-  passes the error on.
+  passes the error on, and every later `write` returns it
+  (`page-composition.md`, *After an error*).
 - Each bit of the data flipped once, one at a time, and decoded with
   `decode_generic_mmr` (2026-12-07): of the 208 flips of Annex H.1 segment
   4's 26 bytes, 189 give `InvalidData`, 15 give `Ok` with other pixels and 4

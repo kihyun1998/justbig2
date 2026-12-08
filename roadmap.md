@@ -139,11 +139,11 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 ### Step 4.4 — 페이지 관리
 
 - `Page` — 상태 (New → Complete → Returned), 비트맵, 해상도
-- 스트라이프 지원 (미지정 높이, 동적 확장)
+- 스트라이프 지원 (미지정 높이: 영역이 닿는 행까지 확장, 마지막 end row + 1이 최종 높이, T.88 7.4.9)
 - 기본 픽셀 값 (흰색/검은색)
-- End of Page / End of Stripe / End of File 처리
+- End of Page / End of Stripe / End of File 처리, T.88 7.4.8–7.4.10 규칙 위반은 `InvalidData` (`docs/map/page-composition.md`)
 
-**테스트:** `tests::page::create_page`, `page_default_pixel`, `stripe_extend`, `page_complete_state`, `page_end_row`
+**테스트:** `tests::page::create_page`, `page_default_pixel`, `stripe_extend`, `page_complete_state`, `page_end_row`, `unknown_height_without_striping_is_invalid_data`, `unknown_height_is_one_past_the_last_end_row`, `first_stripe_may_end_at_the_maximum_stripe_size`, `rows_an_unknown_height_page_grows_by_take_the_default_pixel`, `unknown_height_without_an_end_of_stripe_is_invalid_data`, `region_between_the_last_end_of_stripe_and_the_end_of_page_is_invalid_data`, `end_rows_must_increase_within_the_maximum_stripe_size`, `end_of_stripe_outside_a_known_page_or_on_an_unstriped_page_is_invalid_data`, `region_after_an_end_of_stripe_must_lie_below_its_end_row`, `region_before_an_end_of_stripe_must_lie_on_or_above_its_end_row`, `region_below_the_stripe_an_unknown_height_page_can_reach_is_refused_before_the_page_grows`, `region_below_the_stripe_an_unknown_height_page_can_reach_is_invalid_data`, `rows_a_region_does_not_reach_on_the_page_do_not_count_against_stripes`, `completing_an_unknown_height_page_without_an_end_row_is_invalid_data`, `completing_an_unknown_height_page_above_a_drawn_row_is_invalid_data`, `complete_does_not_cut_drawn_rows`, `end_of_stripe_whose_data_is_not_one_four_byte_value_is_invalid_data`
 
 ### Step 4.5 — 디코더 컨텍스트
 
@@ -152,7 +152,10 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 - `page_out() -> Option<Jbig2Image>` — 완성된 페이지 반환
 - 글로벌 컨텍스트 (Embedded 모드용)
 
-**테스트:** `tests::decoder::sequential_state_machine`, `embedded_mode`, `incremental_write`, `no_page_before_complete`
+- 세그먼트는 페이지 연관(page association)이 가리키는 페이지로 (T.88 7.2.6), Sequential/Random-access 구성은 Annex D
+- 한 번 실패한 디코더는 이후 모든 `write`에 같은 오류를 돌려준다
+
+**테스트:** `tests::decoder::sequential_state_machine`, `embedded_mode`, `incremental_write`, `no_page_before_complete`, `each_segment_goes_to_the_page_its_page_association_names`, `segment_acting_on_a_page_outside_its_information_and_end_is_invalid_data`, `second_page_information_for_an_open_page_is_ignored`, `page_information_after_its_end_of_page_is_invalid_data`, `page_segments_not_associated_with_a_page_are_invalid_data`, `dictionary_associated_with_a_page_not_begun_is_kept`, `end_of_file_inside_a_page_is_invalid_data`, `nothing_after_the_end_of_file_is_read_or_kept`, `region_with_a_combination_operator_above_4_is_invalid_data`, `random_access_file_decodes_as_its_sequential_twin`, `an_error_is_returned_by_every_later_write`, `combination_operator_is_checked_before_the_region_is_decoded`
 
 ---
 

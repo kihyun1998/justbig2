@@ -14,7 +14,7 @@ use crate::{
 };
 
 const MIB: usize = 1 << 20;
-const UNKNOWN_HEIGHT: u32 = 0xFFFF_FFFF;
+pub(super) const UNKNOWN_HEIGHT: u32 = 0xFFFF_FFFF;
 
 pub(super) fn segment(number: u32, seg_type: u8, referred: &[u8], data: &[u8]) -> Vec<u8> {
     let mut buf = make_segment_header(number, seg_type, referred, 1, data.len() as u32);
@@ -80,12 +80,23 @@ fn symbol_dictionary(number: u32, n_new: u32) -> Vec<u8> {
     segment(number, 0, &[], &data)
 }
 
+pub(super) fn end_of_stripe(number: u32, end_row: u32) -> Vec<u8> {
+    segment(number, 50, &[], &end_row.to_be_bytes())
+}
+
 pub(super) fn end_of_page(number: u32) -> Vec<u8> {
     segment(number, 49, &[], &[])
 }
 
 pub(super) fn embedded(segments: &[Vec<u8>]) -> Vec<u8> {
     segments.concat()
+}
+
+pub(super) fn is_invalid_data(segments: &[Vec<u8>]) -> bool {
+    matches!(
+        decode_embedded(&embedded(segments)),
+        Err(Jbig2Error::InvalidData(_))
+    )
 }
 
 fn file(segments: &[Vec<u8>]) -> Vec<u8> {
@@ -305,12 +316,12 @@ fn striped_page_growth_counts_against_the_limit() {
     let stream = embedded(&[
         page_info(8, UNKNOWN_HEIGHT, stripe_of_4_rows),
         text_region_at(1, 8, 1, 4),
-        end_of_page(2),
+        end_of_stripe(2, 4),
+        end_of_page(3),
     ]);
-    let page_bytes = 4;
     let region_bytes = 1;
-    let growth_bytes = 1;
-    let exact = page_bytes + region_bytes + growth_bytes;
+    let growth_bytes = 5;
+    let exact = region_bytes + growth_bytes;
     let pages = decode_embedded_with_limit(&stream, exact).unwrap();
     assert_eq!(pages[0].height, 5);
     assert_eq!(
@@ -318,10 +329,12 @@ fn striped_page_growth_counts_against_the_limit() {
         Some(Jbig2Error::LimitExceeded)
     );
 
+    let largest_stripe = 0xFFFF;
     let far = embedded(&[
-        page_info(0x1_0000, UNKNOWN_HEIGHT, 0x8001),
-        text_region_at(1, 8, 1, 0x1_0000),
-        end_of_page(2),
+        page_info(0x1_0000, UNKNOWN_HEIGHT, largest_stripe),
+        text_region_at(1, 8, 1, 0x7FFF),
+        end_of_stripe(2, 0x7FFF),
+        end_of_page(3),
     ]);
     assert_eq!(
         decode_embedded_with_limit(&far, MIB).err(),
@@ -404,12 +417,12 @@ fn striped_growth_leaves_the_rest_of_the_limit_to_later_regions() {
         page_info(8, UNKNOWN_HEIGHT, 0x8004),
         text_region_at(1, 8, 1, 4),
         text_region_at(2, 8, 3, 0),
-        end_of_page(3),
+        end_of_stripe(3, 4),
+        end_of_page(4),
     ]);
-    let page_bytes = 4;
-    let growth_bytes = 1;
+    let growth_bytes = 5;
     let region_bytes = 1 + 3;
-    let exact = page_bytes + growth_bytes + region_bytes;
+    let exact = growth_bytes + region_bytes;
     assert!(decode_embedded_with_limit(&stream, exact).is_ok());
     assert_eq!(
         decode_embedded_with_limit(&stream, exact - 1).err(),
@@ -515,8 +528,8 @@ fn parsing_globals_with_a_limit_rejects_a_dictionary_over_it() {
 
 #[test]
 fn failed_globals_leave_the_streaming_decoder_limited() {
-    let intermediate_generic_region = 36;
-    let globals = embedded(&[segment(0, intermediate_generic_region, &[], &[])]);
+    let color_palette = 54;
+    let globals = embedded(&[segment(0, color_palette, &[], &[])]);
     let mut decoder = Decoder::new_embedded_with_limit(MIB);
     assert!(matches!(
         decoder.set_globals(&globals),

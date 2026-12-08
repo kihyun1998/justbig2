@@ -10,7 +10,7 @@ use crate::generic::{self, GenericRegionParams};
 use crate::header::{FileHeader, Organization};
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::mmr;
-use crate::page::{Page, PageState};
+use crate::page::{Page, PageState, UNKNOWN_HEIGHT};
 use crate::segment::{RegionSegmentInfo, SegmentHeader, SegmentType};
 use crate::symbol_dict::{SymbolDict, SymbolDictParams};
 
@@ -39,14 +39,21 @@ pub struct StoredSegment {
     pub symbol_dict: Option<SymbolDict>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct DecodedPage {
+    page: Page,
+    last_row_modified: Option<u64>,
+    region_since_end_row: bool,
+}
+
 /// Top-level JBIG2 decoder context.
 pub struct Decoder {
     pub(crate) state: DecoderState,
     pub(crate) buf: Vec<u8>,
     pub(crate) segments: Vec<StoredSegment>,
     pub(crate) segment_index: usize,
-    pub(crate) pages: Vec<Page>,
-    pub(crate) current_page: usize,
+    pub(crate) pages: Vec<DecodedPage>,
+    pub(crate) error: Option<Jbig2Error>,
     pub(crate) file_header: Option<FileHeader>,
     pub(crate) global_segments: Vec<StoredSegment>,
     pub(crate) budget: Budget,
@@ -84,15 +91,13 @@ impl Decoder {
     }
 
     fn start(state: DecoderState, budget: Budget) -> Self {
-        let mut pages = Vec::with_capacity(4);
-        pages.push(Page::new());
         Decoder {
             state,
             buf: Vec::new(),
             segments: Vec::new(),
             segment_index: 0,
-            pages,
-            current_page: 0,
+            pages: Vec::new(),
+            error: None,
             file_header: None,
             global_segments: Vec::new(),
             budget,
@@ -100,14 +105,25 @@ impl Decoder {
     }
 
     /// Submit data for decoding.
+    ///
+    /// Once a call has failed, every later call returns that error and
+    /// decodes nothing more; pages completed before it can still be taken.
     pub fn write(&mut self, data: &[u8]) -> Result<()> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
         self.buf.extend_from_slice(data);
-        self.process()
+        let processed = self.process();
+        if let Err(error) = &processed {
+            self.buf.clear();
+            self.error = Some(error.clone());
+        }
+        processed
     }
 
     /// Get the next completed page, if any.
     pub fn page_out(&mut self) -> Option<Jbig2Image> {
-        for page in &mut self.pages {
+        for DecodedPage { page, .. } in &mut self.pages {
             if page.state == PageState::Complete {
                 page.state = PageState::Returned;
                 return page.image.clone();
@@ -172,147 +188,269 @@ impl Decoder {
         Ok(self.segments)
     }
 
-    /// Internal: process buffered data through the state machine.
     fn process(&mut self) -> Result<()> {
-        loop {
-            match self.state {
-                DecoderState::FileHeader => {
-                    let Some((header, consumed)) = FileHeader::parse(&self.buf)? else {
-                        return Ok(());
-                    };
-                    let next_state = match header.organization {
-                        Organization::Sequential => DecoderState::SequentialHeader,
-                        Organization::RandomAccess => DecoderState::RandomHeaders,
-                    };
-                    self.file_header = Some(header);
-                    self.buf.drain(..consumed);
-                    self.state = next_state;
-                }
-                DecoderState::SequentialHeader | DecoderState::RandomHeaders => {
-                    match SegmentHeader::parse(&self.buf)? {
-                        None => return Ok(()),
-                        Some((header, consumed)) => {
-                            self.buf.drain(..consumed);
-                            let is_eof = header.seg_type == Some(SegmentType::EndOfFile);
-                            self.segments.push(StoredSegment {
-                                header,
-                                data: Vec::new(),
-                                symbol_dict: None,
-                            });
-                            if self.state == DecoderState::RandomHeaders {
-                                if is_eof {
-                                    self.state = DecoderState::RandomBodies;
-                                }
-                            } else {
-                                self.state = DecoderState::SequentialBody;
-                            }
-                        }
-                    }
-                }
-                DecoderState::SequentialBody | DecoderState::RandomBodies => {
-                    if self.segment_index >= self.segments.len() {
-                        self.state = DecoderState::Eof;
-                        return Ok(());
-                    }
+        while self.step()? {}
+        Ok(())
+    }
 
-                    let data_length = self.segments[self.segment_index].header.data_length;
-                    let need = if data_length == 0xFFFFFFFF {
-                        self.buf.len()
-                    } else {
-                        data_length as usize
-                    };
-
-                    if self.buf.len() < need {
-                        return Ok(());
-                    }
-
-                    let seg_data: Vec<u8> = self.buf.drain(..need).collect();
-                    self.segments[self.segment_index].data = seg_data;
-
-                    self.dispatch_segment(self.segment_index)?;
-                    self.segment_index += 1;
-
-                    if self.state != DecoderState::Eof {
-                        if self.state == DecoderState::RandomBodies {
-                            if self.segment_index >= self.segments.len() {
-                                self.state = DecoderState::Eof;
-                            }
-                        } else {
-                            self.state = DecoderState::SequentialHeader;
-                        }
-                    }
-                }
-                DecoderState::Eof => {
-                    return Ok(());
-                }
+    fn step(&mut self) -> Result<bool> {
+        match self.state {
+            DecoderState::FileHeader => self.read_file_header(),
+            DecoderState::SequentialHeader | DecoderState::RandomHeaders => {
+                self.read_segment_header()
+            }
+            DecoderState::SequentialBody | DecoderState::RandomBodies => self.read_segment_data(),
+            DecoderState::Eof => {
+                self.buf.clear();
+                Ok(false)
             }
         }
     }
 
-    /// Dispatch a single segment by index.
+    fn read_file_header(&mut self) -> Result<bool> {
+        let Some((header, used)) = FileHeader::parse(&self.buf)? else {
+            return Ok(false);
+        };
+        self.buf.drain(..used);
+        self.state = match header.organization {
+            Organization::Sequential => DecoderState::SequentialHeader,
+            Organization::RandomAccess => DecoderState::RandomHeaders,
+        };
+        self.file_header = Some(header);
+        Ok(true)
+    }
+
+    fn read_segment_header(&mut self) -> Result<bool> {
+        let Some((header, used)) = SegmentHeader::parse(&self.buf)? else {
+            return Ok(false);
+        };
+        self.buf.drain(..used);
+        let end_of_file = header.seg_type == Some(SegmentType::EndOfFile);
+        self.segments.push(StoredSegment {
+            header,
+            data: Vec::new(),
+            symbol_dict: None,
+        });
+        if self.state == DecoderState::SequentialHeader {
+            self.state = DecoderState::SequentialBody;
+        } else if end_of_file {
+            self.state = DecoderState::RandomBodies;
+        }
+        Ok(true)
+    }
+
+    fn read_segment_data(&mut self) -> Result<bool> {
+        let Some(segment) = self.segments.get(self.segment_index) else {
+            self.state = DecoderState::Eof;
+            return Ok(true);
+        };
+        let length = match segment.header.data_length {
+            0xFFFF_FFFF => self.buf.len(),
+            length => length as usize,
+        };
+        if self.buf.len() < length {
+            return Ok(false);
+        }
+        self.segments[self.segment_index].data = self.buf.drain(..length).collect();
+        let index = self.segment_index;
+        self.segment_index += 1;
+        self.dispatch_segment(index)?;
+        if self.state == DecoderState::SequentialBody {
+            self.state = DecoderState::SequentialHeader;
+        }
+        Ok(true)
+    }
+
     fn dispatch_segment(&mut self, seg_idx: usize) -> Result<()> {
         #[cfg(test)]
         assert!(!PANIC_ON_DISPATCH.with(|armed| armed.get()));
 
         let seg_type = self.segments[seg_idx].header.seg_type;
-        let page_assoc = self.segments[seg_idx].header.page_association;
+        let page_number = self.segments[seg_idx].header.page_association;
 
         match seg_type {
-            Some(SegmentType::PageInformation) => {
-                let data = self.segments[seg_idx].data.clone();
-                self.ensure_page(page_assoc);
-                self.pages[self.current_page].parse_info_with_budget(
-                    page_assoc,
-                    &data,
-                    &mut self.budget,
-                )?;
-            }
+            Some(SegmentType::PageInformation) => self.begin_page(seg_idx),
+            Some(SegmentType::EndOfFile) => self.end_file(),
             Some(SegmentType::EndOfPage) => {
-                self.pages[self.current_page].complete();
+                let page = self.open_page(page_number)?;
+                self.end_page(page)
             }
             Some(SegmentType::EndOfStripe) => {
-                let data = &self.segments[seg_idx].data;
-                if data.len() >= 4 {
-                    let end_row = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-                    self.pages[self.current_page].set_end_row(end_row);
+                let page = self.open_page(page_number)?;
+                self.end_stripe(page, seg_idx)
+            }
+            Some(SegmentType::SymbolDictionary) => self.decode_symbol_dictionary(seg_idx),
+            Some(SegmentType::ColorPalette) => Err(Jbig2Error::UnsupportedFeature(
+                "color palette (type 54)".into(),
+            )),
+            region if is_region(region) => {
+                let page = self.open_page(page_number)?;
+                self.pages[page].region_since_end_row = true;
+                match region {
+                    Some(SegmentType::ImmediateGenericRegion)
+                    | Some(SegmentType::ImmediateLosslessGenericRegion) => {
+                        self.decode_immediate_generic(seg_idx, page)
+                    }
+                    Some(SegmentType::ImmediateTextRegion)
+                    | Some(SegmentType::ImmediateLosslessTextRegion) => {
+                        self.decode_immediate_text(seg_idx, page)
+                    }
+                    Some(SegmentType::IntermediateGenericRegion) => {
+                        Err(Jbig2Error::UnsupportedFeature(
+                            "intermediate generic region (type 36)".into(),
+                        ))
+                    }
+                    _ => Ok(()),
                 }
             }
-            Some(SegmentType::EndOfFile) => {
-                self.state = DecoderState::Eof;
-            }
-            Some(SegmentType::ImmediateGenericRegion)
-            | Some(SegmentType::ImmediateLosslessGenericRegion) => {
-                self.decode_immediate_generic(seg_idx)?;
-            }
-            Some(SegmentType::SymbolDictionary) => {
-                self.decode_symbol_dictionary(seg_idx)?;
-            }
-            Some(SegmentType::ImmediateTextRegion)
-            | Some(SegmentType::ImmediateLosslessTextRegion) => {
-                self.decode_immediate_text(seg_idx)?;
-            }
-            Some(SegmentType::Profile) | Some(SegmentType::Extension) => {}
-            Some(SegmentType::IntermediateGenericRegion) => {
-                return Err(Jbig2Error::UnsupportedFeature(
-                    "intermediate generic region (type 36)".into(),
-                ));
-            }
-            Some(SegmentType::ColorPalette) => {
-                return Err(Jbig2Error::UnsupportedFeature(
-                    "color palette (type 54)".into(),
-                ));
+            _ => Ok(()),
+        }
+    }
+
+    fn begin_page(&mut self, seg_idx: usize) -> Result<()> {
+        let number = self.segments[seg_idx].header.page_association;
+        if number == 0 {
+            return Err(Jbig2Error::InvalidData(
+                "page information segment not associated with a page".into(),
+            ));
+        }
+        match self.pages.iter().find(|entry| entry.page.number == number) {
+            Some(entry) if entry.page.state == PageState::New => return Ok(()),
+            Some(_) => {
+                return Err(Jbig2Error::InvalidData(
+                    "page information segment for a page after its end of page".into(),
+                ))
             }
             None => {}
-            _ => {
-                // Other segment types: skip for now
-            }
         }
-
+        let mut page = Page::new();
+        page.parse_info_with_budget(number, &self.segments[seg_idx].data, &mut self.budget)?;
+        self.pages.push(DecodedPage {
+            page,
+            last_row_modified: None,
+            region_since_end_row: false,
+        });
         Ok(())
     }
 
+    fn open_page(&self, number: u32) -> Result<usize> {
+        if number == 0 {
+            return Err(Jbig2Error::InvalidData(
+                "region, end of page or end of stripe segment not associated with a page".into(),
+            ));
+        }
+        self.pages
+            .iter()
+            .position(|entry| entry.page.number == number && entry.page.state == PageState::New)
+            .ok_or_else(|| {
+                Jbig2Error::InvalidData(
+                    "segment associated with a page outside its page information and end of page"
+                        .into(),
+                )
+            })
+    }
+
+    fn end_stripe(&mut self, index: usize, seg_idx: usize) -> Result<()> {
+        let end_row = match self.segments[seg_idx].data[..] {
+            [a, b, c, d] => u32::from_be_bytes([a, b, c, d]),
+            _ => {
+                return Err(Jbig2Error::InvalidData(
+                    "end of stripe segment data is not one four-byte value".into(),
+                ))
+            }
+        };
+        let entry = &mut self.pages[index];
+        let page = &mut entry.page;
+        if !page.striped {
+            return Err(Jbig2Error::InvalidData(
+                "end of stripe segment on a page that is not striped".into(),
+            ));
+        }
+        if page.end_row.is_some_and(|previous| end_row <= previous) {
+            return Err(Jbig2Error::InvalidData(
+                "end row not below the previous end row".into(),
+            ));
+        }
+        if u64::from(end_row) > page.last_row_of_next_stripe() {
+            return Err(Jbig2Error::InvalidData(
+                "stripe larger than the page's maximum stripe size".into(),
+            ));
+        }
+        if page.height != UNKNOWN_HEIGHT && end_row >= page.height {
+            return Err(Jbig2Error::InvalidData("end row outside the page".into()));
+        }
+        if entry
+            .last_row_modified
+            .is_some_and(|last| last > u64::from(end_row))
+        {
+            return Err(Jbig2Error::InvalidData(
+                "region before an end of stripe modifies rows below its end row".into(),
+            ));
+        }
+        page.set_end_row(end_row);
+        entry.last_row_modified = None;
+        entry.region_since_end_row = false;
+        Ok(())
+    }
+
+    fn end_page(&mut self, index: usize) -> Result<()> {
+        let entry = &mut self.pages[index];
+        if entry.page.height == UNKNOWN_HEIGHT
+            && entry.page.end_row.is_some()
+            && entry.region_since_end_row
+        {
+            return Err(Jbig2Error::InvalidData(
+                "region segment between the last end of stripe and the end of page".into(),
+            ));
+        }
+        entry.page.try_complete(&mut self.budget)
+    }
+
+    fn end_file(&mut self) -> Result<()> {
+        if self
+            .pages
+            .iter()
+            .any(|entry| entry.page.state == PageState::New)
+        {
+            return Err(Jbig2Error::InvalidData(
+                "end of file segment before a page's end of page".into(),
+            ));
+        }
+        self.state = DecoderState::Eof;
+        Ok(())
+    }
+
+    fn draw_region(
+        &mut self,
+        index: usize,
+        image: &Jbig2Image,
+        rsi: &RegionSegmentInfo,
+        op: ComposeOp,
+    ) -> Result<()> {
+        let entry = &mut self.pages[index];
+        let page = &mut entry.page;
+        let rows = page.rows_modified(rsi.x, rsi.y, image.width, image.height);
+        if let Some((first, last)) = rows {
+            if page
+                .end_row
+                .is_some_and(|end_row| first <= u64::from(end_row))
+            {
+                return Err(Jbig2Error::InvalidData(
+                    "region after an end of stripe modifies rows on or above its end row".into(),
+                ));
+            }
+            if page.height == UNKNOWN_HEIGHT && last > page.last_row_of_next_stripe() {
+                return Err(Jbig2Error::InvalidData(
+                    "region reaches below the page's maximum stripe size".into(),
+                ));
+            }
+            entry.last_row_modified = Some(entry.last_row_modified.map_or(last, |l| l.max(last)));
+        }
+        page.compose_rows(image, rsi.x, rsi.y, op, rows, &mut self.budget)
+    }
+
     /// Decode an immediate generic region segment (type 38/39).
-    fn decode_immediate_generic(&mut self, seg_idx: usize) -> Result<()> {
+    fn decode_immediate_generic(&mut self, seg_idx: usize, page: usize) -> Result<()> {
         let data = &self.segments[seg_idx].data;
         if data.len() < 18 {
             return Err(Jbig2Error::InvalidData(
@@ -321,6 +459,7 @@ impl Decoder {
         }
 
         let rsi = RegionSegmentInfo::parse(&data[..17])?;
+        let op = compose_op(rsi.op)?;
         let seg_flags = data[17];
         let (mut params, gbat_size) = GenericRegionParams::parse(seg_flags);
 
@@ -344,16 +483,7 @@ impl Decoder {
             generic::decode_generic_region(&params, &mut as_, &mut image, &mut gb_stats)?;
         }
 
-        let op = compose_op_from_u8(rsi.op);
-        self.pages[self.current_page].add_result_with_budget(
-            &image,
-            rsi.x,
-            rsi.y,
-            op,
-            &mut self.budget,
-        )?;
-
-        Ok(())
+        self.draw_region(page, &image, &rsi, op)
     }
 
     /// Decode a symbol dictionary segment (type 0) — simplified.
@@ -374,7 +504,7 @@ impl Decoder {
     }
 
     /// Decode an immediate text region segment (type 6/7) — simplified.
-    fn decode_immediate_text(&mut self, seg_idx: usize) -> Result<()> {
+    fn decode_immediate_text(&mut self, seg_idx: usize, page: usize) -> Result<()> {
         let data = &self.segments[seg_idx].data;
         if data.len() < 17 {
             return Err(Jbig2Error::InvalidData(
@@ -383,6 +513,7 @@ impl Decoder {
         }
 
         let rsi = RegionSegmentInfo::parse(&data[..17])?;
+        let op = compose_op(rsi.op)?;
 
         // Collect referred-to symbol dictionaries (local + global)
         let referred = &self.segments[seg_idx].header.referred_to_segments;
@@ -407,28 +538,10 @@ impl Decoder {
                 )?;
             }
 
-            let op = compose_op_from_u8(rsi.op);
-            self.pages[self.current_page].add_result_with_budget(
-                &image,
-                rsi.x,
-                rsi.y,
-                op,
-                &mut self.budget,
-            )?;
+            self.draw_region(page, &image, &rsi, op)?;
         }
 
         Ok(())
-    }
-
-    fn ensure_page(&mut self, _page_number: u32) {
-        for (i, page) in self.pages.iter().enumerate() {
-            if page.state == PageState::Free {
-                self.current_page = i;
-                return;
-            }
-        }
-        self.current_page = self.pages.len();
-        self.pages.push(Page::new());
     }
 }
 
@@ -457,13 +570,35 @@ fn total_symbols(dicts: &[&SymbolDict]) -> Result<u32> {
     })
 }
 
-fn compose_op_from_u8(v: u8) -> ComposeOp {
-    match v & 7 {
-        0 => ComposeOp::Or,
-        1 => ComposeOp::And,
-        2 => ComposeOp::Xor,
-        3 => ComposeOp::Xnor,
-        4 => ComposeOp::Replace,
-        _ => ComposeOp::Or,
+fn compose_op(op: u8) -> Result<ComposeOp> {
+    match op {
+        0 => Ok(ComposeOp::Or),
+        1 => Ok(ComposeOp::And),
+        2 => Ok(ComposeOp::Xor),
+        3 => Ok(ComposeOp::Xnor),
+        4 => Ok(ComposeOp::Replace),
+        _ => Err(Jbig2Error::InvalidData(
+            "external combination operator above 4".into(),
+        )),
     }
+}
+
+fn is_region(seg_type: Option<SegmentType>) -> bool {
+    matches!(
+        seg_type,
+        Some(
+            SegmentType::IntermediateTextRegion
+                | SegmentType::ImmediateTextRegion
+                | SegmentType::ImmediateLosslessTextRegion
+                | SegmentType::IntermediateHalftoneRegion
+                | SegmentType::ImmediateHalftoneRegion
+                | SegmentType::ImmediateLosslessHalftoneRegion
+                | SegmentType::IntermediateGenericRegion
+                | SegmentType::ImmediateGenericRegion
+                | SegmentType::ImmediateLosslessGenericRegion
+                | SegmentType::IntermediateGenericRefinementRegion
+                | SegmentType::ImmediateGenericRefinementRegion
+                | SegmentType::ImmediateLosslessGenericRefinementRegion
+        )
+    )
 }

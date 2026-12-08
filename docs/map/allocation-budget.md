@@ -48,7 +48,7 @@ declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
 - The count is cumulative: bytes freed during the decode (a region bitmap
   after it is composed) are not given back. The limit bounds what one decoder
   can make the allocator hand out, not what is alive at once.
-- Counted: the page bitmap, the bytes a striped page's growth adds, every
+- Counted: the page bitmap, the bytes a page of unknown height's growth adds, every
   generic and text region bitmap, symbol dictionary slots
   (`n * size_of::<Option<Jbig2Image>>()`), each text region's IAID context
   (`1 << SBSYMCODELEN` bytes), and, at module level, pattern slots and
@@ -88,7 +88,9 @@ entry point that takes a `usize` says `limit` (`decode_with_limit`,
 
 ## Striped growth
 
-A striped page grows each time a region lands below its current height.
+A page of unknown height grows each time a region modifies a row below its
+current rows, and once more at its end of page to one past its last end row
+(`page-composition.md`).
 `Jbig2Image::try_resize` charges the bytes the growth adds (`new_len - len`)
 and leaves the reservation to `Vec::resize`, whose amortized growth keeps the
 copies linear in the page size. The limit therefore counts bitmap bytes, and

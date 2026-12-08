@@ -1,8 +1,13 @@
+use crate::decode;
 use crate::decode_embedded;
 use crate::decoder::{Decoder, DecoderState};
 use crate::error::Jbig2Error;
 use crate::header::MAGIC;
-use crate::tests::budget::{embedded, end_of_page, page_info, region_info, segment};
+use crate::tests::budget::{
+    embedded, end_of_page, generic_region, is_invalid_data, page_info, region_info, segment,
+};
+use crate::tests::page::page_pixels;
+use crate::tests::segment::make_segment_header;
 
 /// Build a minimal JBIG2 file: file header + page info + end of page + end of file.
 fn make_minimal_jbig2(width: u32, height: u32) -> Vec<u8> {
@@ -193,4 +198,237 @@ fn generic_region_templates_1_to_3_need_two_adaptive_template_bytes() {
     for flags in [0x02, 0x04, 0x06] {
         assert_generic_header_bound(flags, 2);
     }
+}
+
+fn on_page(mut segment: Vec<u8>, page: u8) -> Vec<u8> {
+    let page_association_at = 6;
+    segment[page_association_at] = page;
+    segment
+}
+
+fn end_of_file(number: u32) -> Vec<u8> {
+    make_segment_header(number, 51, &[], 0, 0)
+}
+
+#[test]
+fn each_segment_goes_to_the_page_its_page_association_names() {
+    let pages = decode_embedded(&embedded(&[
+        on_page(page_info(16, 16, 0), 1),
+        on_page(page_info(16, 16, 0), 2),
+        on_page(generic_region(2, 16, 16, 0, 0), 2),
+        on_page(end_of_page(3), 1),
+        on_page(end_of_page(4), 2),
+    ]))
+    .unwrap();
+    assert_eq!(pages.len(), 2);
+    assert!(!page_pixels(&pages[0]).contains(&1));
+    assert!(page_pixels(&pages[1]).contains(&1));
+
+    let alone = decode_embedded(&embedded(&[
+        page_info(16, 16, 0),
+        generic_region(1, 16, 16, 0, 0),
+        end_of_page(2),
+    ]))
+    .unwrap();
+    assert_eq!(page_pixels(&pages[1]), page_pixels(&alone[0]));
+}
+
+#[test]
+fn segment_acting_on_a_page_outside_its_information_and_end_is_invalid_data() {
+    assert!(is_invalid_data(&[
+        generic_region(0, 16, 16, 0, 0),
+        page_info(16, 16, 0),
+        end_of_page(2),
+    ]));
+    assert!(is_invalid_data(&[
+        page_info(16, 16, 0),
+        end_of_page(1),
+        generic_region(2, 16, 16, 0, 0),
+    ]));
+    assert!(is_invalid_data(&[
+        page_info(16, 16, 0),
+        end_of_page(1),
+        end_of_page(2),
+    ]));
+    assert!(is_invalid_data(&[
+        page_info(16, 16, 0),
+        on_page(generic_region(1, 16, 16, 0, 0), 2),
+        end_of_page(2),
+    ]));
+}
+
+#[test]
+fn second_page_information_for_an_open_page_is_ignored() {
+    let pages = decode_embedded(&embedded(&[
+        page_info(16, 16, 0),
+        generic_region(1, 16, 16, 0, 0),
+        page_info(8, 8, 0),
+        end_of_page(3),
+    ]))
+    .unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!((pages[0].width, pages[0].height), (16, 16));
+    assert!(page_pixels(&pages[0]).contains(&1));
+}
+
+#[test]
+fn page_information_after_its_end_of_page_is_invalid_data() {
+    assert!(is_invalid_data(&[
+        page_info(16, 16, 0),
+        end_of_page(1),
+        page_info(16, 8, 0),
+    ]));
+}
+
+#[test]
+fn page_segments_not_associated_with_a_page_are_invalid_data() {
+    assert!(is_invalid_data(&[on_page(page_info(16, 16, 0), 0)]));
+    assert!(is_invalid_data(&[
+        page_info(16, 16, 0),
+        on_page(generic_region(1, 16, 16, 0, 0), 0),
+        end_of_page(2),
+    ]));
+    assert!(is_invalid_data(&[
+        page_info(16, 16, 0),
+        on_page(end_of_page(1), 0),
+    ]));
+}
+
+#[test]
+fn dictionary_associated_with_a_page_not_begun_is_kept() {
+    let symbol_dictionary_of_no_symbols = segment(
+        0,
+        0,
+        &[],
+        &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    );
+    let pages = decode_embedded(&embedded(&[
+        symbol_dictionary_of_no_symbols,
+        page_info(16, 16, 0),
+        end_of_page(2),
+    ]))
+    .unwrap();
+    assert_eq!(pages.len(), 1);
+}
+
+#[test]
+fn end_of_file_inside_a_page_is_invalid_data() {
+    let stream = embedded(&[page_info(16, 16, 0), end_of_file(1), end_of_page(2)]);
+    assert!(matches!(
+        decode_embedded(&stream),
+        Err(Jbig2Error::InvalidData(_))
+    ));
+}
+
+#[test]
+fn nothing_after_the_end_of_file_is_read_or_kept() {
+    let mut stream = embedded(&[page_info(16, 16, 0), end_of_page(1), end_of_file(2)]);
+    stream.extend_from_slice(&embedded(&[on_page(page_info(16, 16, 0), 2)]));
+    let mut decoder = Decoder::new_embedded();
+    decoder.write(&stream).unwrap();
+    decoder.write(&[0xFF; 64]).unwrap();
+    assert_eq!(decoder.state, DecoderState::Eof);
+    assert!(decoder.buf.is_empty());
+    assert!(decoder.page_out().is_some());
+    assert!(decoder.page_out().is_none());
+}
+
+#[test]
+fn region_with_a_combination_operator_above_4_is_invalid_data() {
+    for op in 5..8 {
+        let mut region = generic_region(1, 16, 16, 0, 0);
+        let region_flags_at = 11 + 16;
+        region[region_flags_at] = op;
+        assert!(
+            is_invalid_data(&[page_info(16, 16, 0), region, end_of_page(2)]),
+            "operator {op}"
+        );
+    }
+}
+
+fn file_of(organization_flags: u8, pages: u32, segments: &[Vec<u8>]) -> Vec<u8> {
+    let mut file = MAGIC.to_vec();
+    file.push(organization_flags);
+    file.extend_from_slice(&pages.to_be_bytes());
+    let header_bytes = 11;
+    if organization_flags & 1 == 1 {
+        file.extend_from_slice(&segments.concat());
+    } else {
+        for segment in segments {
+            file.extend_from_slice(&segment[..header_bytes]);
+        }
+        for segment in segments {
+            file.extend_from_slice(&segment[header_bytes..]);
+        }
+    }
+    file
+}
+
+#[test]
+fn random_access_file_decodes_as_its_sequential_twin() {
+    let segments = [
+        page_info(16, 16, 0),
+        generic_region(1, 16, 16, 0, 0),
+        end_of_page(2),
+        end_of_file(3),
+    ];
+    let sequential = decode(&file_of(0x01, 1, &segments)).unwrap();
+    let random_access = file_of(0x00, 1, &segments);
+    assert_ne!(random_access, file_of(0x01, 1, &segments));
+    let whole = decode(&random_access).unwrap();
+
+    let mut decoder = Decoder::new();
+    for byte in &random_access {
+        decoder.write(&[*byte]).unwrap();
+    }
+    let byte_by_byte = decoder.page().unwrap();
+
+    assert_eq!(sequential.len(), 1);
+    assert!(page_pixels(&sequential[0]).contains(&1));
+    for page in [&whole[0], &byte_by_byte] {
+        assert_eq!((page.width, page.height), (16, 16));
+        assert_eq!(page_pixels(page), page_pixels(&sequential[0]));
+    }
+    assert_eq!(decoder.state, DecoderState::Eof);
+}
+
+#[test]
+fn an_error_is_returned_by_every_later_write() {
+    let color_palette = 54;
+    let mut decoder = Decoder::new_embedded();
+    let first = decoder.write(&embedded(&[
+        page_info(16, 16, 0),
+        end_of_page(1),
+        on_page(page_info(16, 16, 0), 2),
+        segment(3, color_palette, &[], &[]),
+    ]));
+    assert_eq!(
+        first,
+        Err(Jbig2Error::UnsupportedFeature(
+            "color palette (type 54)".into()
+        ))
+    );
+    let rest = embedded(&[
+        on_page(generic_region(4, 16, 16, 0, 0), 2),
+        on_page(end_of_page(5), 2),
+    ]);
+    assert_eq!(decoder.write(&rest), first);
+    assert_eq!(decoder.write(&[]), first);
+    assert!(decoder.page_out().is_some());
+    assert!(decoder.page_out().is_none());
+}
+
+#[test]
+fn combination_operator_is_checked_before_the_region_is_decoded() {
+    let mut region = generic_region(1, 16, 16, 0, 0);
+    let region_flags_at = 11 + 16;
+    region[region_flags_at] = 5;
+    let page_bytes = 2 * 16;
+    let stream = embedded(&[page_info(16, 16, 0), region, end_of_page(2)]);
+    assert_eq!(
+        crate::decode_embedded_with_limit(&stream, page_bytes).map(|_| ()),
+        Err(Jbig2Error::InvalidData(
+            "external combination operator above 4".into()
+        ))
+    );
 }

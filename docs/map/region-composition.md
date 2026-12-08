@@ -22,16 +22,22 @@ callers in `src/page.rs`, `src/text.rs` and `src/halftone.rs`; issue #6).
   is entirely outside the destination, while `jbig2_page_add_result`
   (`jbig2_page.c`) returns a fatal "unsupported image coordinates" error when
   `x` or `y` is above `INT32_MAX`.
-- T.88 has not been read on this point: in #6's run the ITU site refused the
-  automated PDF download. Whether it says anything on out-of-page regions is
-  open.
+- T.88 (read on 2026-12-08) does not say what happens to the part of a
+  region outside the page. 7.4.1.3 and 7.4.1.4 give a region's location
+  relative to the page bitmap, 8.2 step 2 makes the page buffer the page's
+  size, and 8.2 step 5 a) combines the region's bitmap with that buffer; no
+  clause forbids a region reaching outside it or says how such a part is
+  drawn. T.88's clipping wording is inside two region decoding procedures
+  only: a symbol instance outside a text region's bitmap (6.4.5) and a
+  pattern outside a halftone region's bitmap (6.6.5.2) are ignored. Clipping
+  at the page keeps the result inside the buffer 8.2 defines, and is the
+  maintainer's decision (#6) above.
 
-## A striped page of unknown height
+## A page of unknown height
 
-- A striped page whose height is `0xFFFFFFFF` grows to `y` plus the region's
-  height before the region is composed (`Page::add_result_with_budget`), so a
-  region far down is not clipped there: it grows the page, or fails. Measured
-  in #6's check with a region at `y = 0x8000_0000` under a 1 MiB limit: page
-  width 16 gives `InvalidData("image size overflows u32")`, page width 8
-  gives `LimitExceeded`. Without a limit, a page of width 8 or less would
-  allocate about 2 GiB; that case was not run.
+- A page whose height is `0xFFFFFFFF` grows to hold the rows a region
+  modifies before the region is composed (`Page::add_result_with_budget`), so
+  a region below its current rows is not clipped there. The decoder first
+  refuses, as `InvalidData`, a region that reaches more than the maximum
+  stripe size below the last end row; the rules and the measurement are in
+  `page-composition.md`.
