@@ -160,16 +160,15 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 
 ### Step 5.1 — Generic Region 파라미터 파싱
 
-- `GenericRegionParams` — 너비, 높이, 템플릿(0-3), GBAT, TPGD, MMR 플래그
+- `GenericRegionParams` — 너비, 높이, 템플릿(0-3), GBAT, TPGD, MMR, EXTTEMPLATE 플래그 (템플릿 0의 EXTTEMPLATE는 `UnsupportedFeature`)
 
-**테스트:** `tests::generic::parse_params`, `stats_size_values`
+**테스트:** `tests::generic::parse_params`, `stats_size_values`, `exttemplate_is_bit_4_and_lengthens_template_0_at_flags`, `template_0_with_exttemplate_is_unsupported`
 
 ### Step 5.2 — Template 0 (16-pixel context)
 
-- 비최적화 구현 (모든 GBAT 위치 지원)
-- 최적화 구현 (기본 GBAT일 때 워드 단위 처리)
+- 템플릿 픽셀을 한 행 안에서 이어지는 묶음(run)으로 모아, 모든 GBAT 위치를 한 경로로 디코딩
 
-**테스트:** `tests::generic::template0_basic`, `template0_deterministic`, `template0_unopt`, `zero_width_image`
+**테스트:** `tests::generic::template0_basic`, `template0_deterministic`, `template0_with_moved_at_pixel`, `zero_width_image`
 
 ### Step 5.3 — Template 1, 2, 3
 
@@ -351,7 +350,6 @@ pub struct Page {
 
 ### Step 12.2 — 성능 최적화
 
-- Generic Region 워드 단위 최적화 (Template 0~3)
 - Compose 바이트/워드 정렬 최적화
 - 벤치마크 (`cargo bench`)
 

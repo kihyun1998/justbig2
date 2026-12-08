@@ -29,6 +29,9 @@ crate.
   the crate's file and segment header parsers, decodes each generic region
   straight from its data, and compares the two bitmaps
   (`mmr-decoding.md`).
+- `src/tests/generic.rs` takes the generic regions and the segments that
+  decode generic region bitmaps through the same `annex_h_segment_data`
+  (which segments, and what they decode to: `generic-region-decoding.md`).
 - `annex_h1_huffman_decodes_as_the_worked_example_states` in
   `src/tests/huffman.rs` takes segments 0, 2 and 3 through the same
   `annex_h_segment_data` and decodes the Huffman-coded values H.1 walks
@@ -46,6 +49,18 @@ crate.
   gives the annex's 32 bytes of decisions, which
   `decodes_the_t88_annex_h2_decisions` in `src/tests/arith.rs` checks.
 - jbig2dec carries the same bytes in `jbig2_arith.c`; it is not the source.
+
+## Streams built in the tests
+
+- `src/tests/budget.rs` builds segments, page information and generic
+  regions byte by byte, and the other unit test modules take them through
+  `pub(super)`. `tests/allocation_limit.rs` builds the same bytes again with
+  its own `segment`, `page_info` and `generic_region`: it counts every
+  allocation with a `#[global_allocator]`, so it is a crate of its own,
+  where that allocator does not reach the unit tests, and a separate crate
+  cannot see the library's `#[cfg(test)]` modules. With one integration test
+  building segments, the copy is kept; a second one is where the builders
+  go to one file both crates take in with `#[path]`.
 
 ## In the published crate
 

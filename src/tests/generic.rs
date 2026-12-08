@@ -1,40 +1,63 @@
+use super::arith::MqEncoder;
+use super::mmr::{annex_h_generic_region, annex_h_segment_data, row};
 use crate::arith::ArithState;
+use crate::arith_int::ArithIntCtx;
+use crate::error::{Jbig2Error, Result};
 use crate::generic::{decode_generic_region, stats_size, GenericRegionParams};
 use crate::image::Jbig2Image;
+use crate::mmr::decode_generic_mmr;
 
 const TEST_STREAM: &[u8] = &[
     0x84, 0xC7, 0x3B, 0xFC, 0xE1, 0xA1, 0x43, 0x04, 0x02, 0x20, 0x00, 0x00, 0x41, 0x0D, 0xBB, 0x86,
     0xF4, 0x31, 0x7F, 0xFF, 0x88, 0xFF, 0x37, 0x47, 0x1A, 0xDB, 0x6A, 0xDF, 0xFF, 0xAC, 0x00, 0x00,
 ];
 
+const NOMINAL_AT: [[i8; 8]; 4] = [
+    [3, -1, -3, -1, 2, -2, -2, -2],
+    [3, -1, 0, 0, 0, 0, 0, 0],
+    [2, -1, 0, 0, 0, 0, 0, 0],
+    [2, -1, 0, 0, 0, 0, 0, 0],
+];
+
 fn make_default_params(template: u8) -> GenericRegionParams {
-    let mut p = GenericRegionParams {
+    GenericRegionParams {
         mmr: false,
         gb_template: template,
         tpgdon: false,
         use_skip: false,
-        gbat: [0i8; 8],
-    };
-    match template {
-        0 => p.gbat = [3, -1, -3, -1, 2, -2, -2, -2],
-        1 => {
-            p.gbat[0] = 3;
-            p.gbat[1] = -1;
-        }
-        2 => {
-            p.gbat[0] = 2;
-            p.gbat[1] = -1;
-        }
-        3 => {
-            p.gbat[0] = 2;
-            p.gbat[1] = -1;
-        }
-        _ => {}
+        ext_template: false,
+        gbat: NOMINAL_AT[usize::from(template)],
     }
-    p
 }
 
-// --- Step 5.1: params parsing ---
+fn at_pixels(template: u8) -> usize {
+    if template == 0 {
+        4
+    } else {
+        1
+    }
+}
+
+fn try_decode(
+    params: &GenericRegionParams,
+    data: &[u8],
+    image: &mut Jbig2Image,
+    contexts: usize,
+) -> Result<()> {
+    let mut state = ArithState::new(data).unwrap();
+    let mut stats = vec![0; contexts];
+    decode_generic_region(params, &mut state, image, &mut stats)
+}
+
+fn decode(params: &GenericRegionParams, data: &[u8], width: u32, height: u32) -> Jbig2Image {
+    let mut image = Jbig2Image::new(width, height);
+    try_decode(params, data, &mut image, stats_size(params.gb_template)).unwrap();
+    image
+}
+
+fn rows(image: &Jbig2Image) -> Vec<String> {
+    (0..image.height).map(|y| row(image, y)).collect()
+}
 
 #[test]
 fn parse_params() {
@@ -57,95 +80,93 @@ fn parse_params() {
     assert_eq!(gbat_size3, 2);
 }
 
-// --- Step 5.2: Template 0 ---
+#[test]
+fn exttemplate_is_bit_4_and_lengthens_template_0_at_flags() {
+    let (params, at_flags) = GenericRegionParams::parse(0b0001_0000);
+    assert!(params.ext_template);
+    assert_eq!((params.gb_template, at_flags), (0, 32));
+
+    for (flags, length) in [(0b0001_0010, 2), (0b0001_0110, 2), (0b0001_0001, 0)] {
+        let (params, at_flags) = GenericRegionParams::parse(flags);
+        assert!(params.ext_template);
+        assert_eq!(at_flags, length, "{flags:#010b}");
+    }
+    assert!(!GenericRegionParams::parse(0b1110_1111).0.ext_template);
+}
+
+#[test]
+fn template_0_with_exttemplate_is_unsupported() {
+    let mut params = make_default_params(0);
+    params.ext_template = true;
+    let result = try_decode(&params, TEST_STREAM, &mut Jbig2Image::new(8, 4), 1 << 16);
+    assert!(
+        matches!(result, Err(Jbig2Error::UnsupportedFeature(_))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn exttemplate_leaves_templates_1_to_3_as_they_are() {
+    for template in 1..4u8 {
+        let mut params = make_default_params(template);
+        let without = decode(&params, TEST_STREAM, 16, 4);
+        params.ext_template = true;
+        assert_eq!(decode(&params, TEST_STREAM, 16, 4).data, without.data);
+    }
+}
+
+#[test]
+fn set_gbat_reads_signed_bytes_in_order() {
+    let mut params = make_default_params(0);
+    params.set_gbat(&[0xFD, 0xFF, 0x02, 0x80, 0x7F, 0x00, 0x01, 0xFE]);
+    assert_eq!(params.gbat, [-3, -1, 2, -128, 127, 0, 1, -2]);
+
+    let mut params = make_default_params(1);
+    params.set_gbat(&[0x05, 0xFB]);
+    assert_eq!(params.gbat, [5, -5, 0, 0, 0, 0, 0, 0]);
+}
 
 #[test]
 fn template0_basic() {
-    let params = make_default_params(0);
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
-    let mut image = Jbig2Image::new(8, 4);
-    let mut gb_stats = vec![0u8; stats_size(0)];
-
-    let result = decode_generic_region(&params, &mut as_, &mut image, &mut gb_stats);
-    assert!(result.is_ok());
-    // Should have decoded something (not all zeros since the stream has data)
+    decode(&make_default_params(0), TEST_STREAM, 8, 4);
 }
 
 #[test]
 fn template0_deterministic() {
     let params = make_default_params(0);
-
-    let mut as1 = ArithState::new(TEST_STREAM).unwrap();
-    let mut img1 = Jbig2Image::new(8, 4);
-    let mut stats1 = vec![0u8; stats_size(0)];
-    decode_generic_region(&params, &mut as1, &mut img1, &mut stats1).unwrap();
-
-    let mut as2 = ArithState::new(TEST_STREAM).unwrap();
-    let mut img2 = Jbig2Image::new(8, 4);
-    let mut stats2 = vec![0u8; stats_size(0)];
-    decode_generic_region(&params, &mut as2, &mut img2, &mut stats2).unwrap();
-
-    assert_eq!(img1.data, img2.data);
+    assert_eq!(
+        decode(&params, TEST_STREAM, 8, 4).data,
+        decode(&params, TEST_STREAM, 8, 4).data
+    );
 }
 
 #[test]
-fn template0_unopt() {
-    // Use non-default GBAT to trigger unoptimized path
+fn template0_with_moved_at_pixel() {
     let mut params = make_default_params(0);
-    params.gbat[0] = 2; // non-default
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
-    let mut image = Jbig2Image::new(8, 4);
-    let mut gb_stats = vec![0u8; stats_size(0)];
-
-    let result = decode_generic_region(&params, &mut as_, &mut image, &mut gb_stats);
-    assert!(result.is_ok());
+    params.gbat[0] = 2;
+    decode(&params, TEST_STREAM, 8, 4);
 }
-
-// --- Step 5.3: Templates 1, 2, 3 ---
 
 #[test]
 fn template1_basic() {
-    let params = make_default_params(1);
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
-    let mut image = Jbig2Image::new(16, 4);
-    let mut gb_stats = vec![0u8; stats_size(1)];
-
-    decode_generic_region(&params, &mut as_, &mut image, &mut gb_stats).unwrap();
+    decode(&make_default_params(1), TEST_STREAM, 16, 4);
 }
 
 #[test]
 fn template2_basic() {
-    let params = make_default_params(2);
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
-    let mut image = Jbig2Image::new(16, 4);
-    let mut gb_stats = vec![0u8; stats_size(2)];
-
-    decode_generic_region(&params, &mut as_, &mut image, &mut gb_stats).unwrap();
+    decode(&make_default_params(2), TEST_STREAM, 16, 4);
 }
 
 #[test]
 fn template3_basic() {
-    let params = make_default_params(3);
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
-    let mut image = Jbig2Image::new(16, 4);
-    let mut gb_stats = vec![0u8; stats_size(3)];
-
-    decode_generic_region(&params, &mut as_, &mut image, &mut gb_stats).unwrap();
+    decode(&make_default_params(3), TEST_STREAM, 16, 4);
 }
-
-// --- Step 5.4: TPGD ---
 
 #[test]
 fn tpgd_skip_identical_rows() {
     let mut params = make_default_params(2);
     params.tpgdon = true;
-
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
-    let mut image = Jbig2Image::new(8, 8);
-    let mut gb_stats = vec![0u8; stats_size(2)];
-
-    let result = decode_generic_region(&params, &mut as_, &mut image, &mut gb_stats);
-    assert!(result.is_ok());
+    decode(&params, TEST_STREAM, 8, 8);
 }
 
 #[test]
@@ -153,36 +174,29 @@ fn tpgd_all_templates() {
     for t in 0..4u8 {
         let mut params = make_default_params(t);
         params.tpgdon = true;
-
-        let mut as_ = ArithState::new(TEST_STREAM).unwrap();
-        let mut image = Jbig2Image::new(8, 4);
-        let mut gb_stats = vec![0u8; stats_size(t)];
-
-        decode_generic_region(&params, &mut as_, &mut image, &mut gb_stats)
-            .unwrap_or_else(|e| panic!("TPGD template {t} failed: {e}"));
+        try_decode(
+            &params,
+            TEST_STREAM,
+            &mut Jbig2Image::new(8, 4),
+            stats_size(t),
+        )
+        .unwrap_or_else(|e| panic!("TPGD template {t} failed: {e}"));
     }
 }
 
-// --- Step 5.5: MMR mode ---
-
 #[test]
 fn mmr_mode_decode() {
-    use crate::mmr::decode_generic_mmr;
-
     // EOFB-only stream → all white via MMR
     let data = vec![0x00, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00];
     let mut image = Jbig2Image::new(16, 4);
     decode_generic_mmr(&data, &mut image).unwrap();
 
-    // Verify all white
     for y in 0..4 {
         for x in 0..16 {
             assert_eq!(image.get_pixel(x, y), 0);
         }
     }
 }
-
-// --- Stats size ---
 
 #[test]
 fn stats_size_values() {
@@ -192,14 +206,431 @@ fn stats_size_values() {
     assert_eq!(stats_size(3), 1024);
 }
 
-// --- Zero-size images ---
-
 #[test]
 fn zero_width_image() {
-    let params = make_default_params(0);
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
-    let mut image = Jbig2Image::new(0, 4);
-    let mut gb_stats = vec![0u8; stats_size(0)];
+    decode(&make_default_params(0), TEST_STREAM, 0, 4);
+}
 
-    decode_generic_region(&params, &mut as_, &mut image, &mut gb_stats).unwrap();
+#[test]
+fn a_template_above_3_is_invalid_data() {
+    let params = make_default_params(0);
+    for template in [4, 7, 255] {
+        let mut params = params.clone();
+        params.gb_template = template;
+        let result = try_decode(&params, TEST_STREAM, &mut Jbig2Image::new(8, 4), 1 << 16);
+        assert!(
+            matches!(result, Err(Jbig2Error::InvalidData(_))),
+            "{template}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn too_few_contexts_is_an_internal_error() {
+    for template in 0..4 {
+        let params = make_default_params(template);
+        let contexts = stats_size(template) - 1;
+        let result = try_decode(&params, TEST_STREAM, &mut Jbig2Image::new(8, 4), contexts);
+        assert!(
+            matches!(result, Err(Jbig2Error::InternalError(_))),
+            "{template}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn an_at_pixel_outside_figure_7_is_invalid_data() {
+    for template in 0..4u8 {
+        for at in 0..at_pixels(template) {
+            for (x, y) in [(0, 0), (1, 0), (127, 0), (0, 1), (-1, 1), (-128, 127)] {
+                let mut params = make_default_params(template);
+                params.gbat[2 * at] = x;
+                params.gbat[2 * at + 1] = y;
+                let mut image = Jbig2Image::new(8, 4);
+                let result = try_decode(&params, TEST_STREAM, &mut image, stats_size(template));
+                assert!(
+                    matches!(result, Err(Jbig2Error::InvalidData(_))),
+                    "template {template} A{} at ({x}, {y}): {result:?}",
+                    at + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_at_pixel_anywhere_in_figure_7_is_accepted() {
+    for template in 0..4u8 {
+        for (x, y) in [
+            (-1, 0),
+            (-128, 0),
+            (-128, -128),
+            (127, -128),
+            (127, -1),
+            (0, -1),
+        ] {
+            let mut params = make_default_params(template);
+            params.gbat[0] = x;
+            params.gbat[1] = y;
+            decode(&params, TEST_STREAM, 8, 4);
+        }
+    }
+}
+
+#[test]
+fn at_pixels_unused_by_templates_1_to_3_are_not_checked() {
+    for template in 1..4u8 {
+        let mut params = make_default_params(template);
+        params.gbat[2..].copy_from_slice(&[0, 0, 1, 0, 0, 1]);
+        decode(&params, TEST_STREAM, 8, 4);
+    }
+}
+
+#[test]
+fn annex_h1_generic_region_decodes_to_figure_h6() {
+    let (params, image, coded) = annex_h_generic_region(11);
+    assert_eq!((params.gb_template, params.tpgdon), (0, true));
+    assert_eq!(params.gbat, NOMINAL_AT[0]);
+
+    let image = decode(&params, coded, image.width, image.height);
+
+    let edge = "#".repeat(54);
+    let side = format!("##{}##", ".".repeat(50));
+    let mut figure_h6 = vec![edge.clone(); 2];
+    figure_h6.extend(vec![side; 40]);
+    figure_h6.extend(vec![edge; 2]);
+    assert_eq!(rows(&image), figure_h6);
+}
+
+const FIGURE_H4_A: [&str; 6] = [".####.", "#....#", "#.....", "#.....", "#....#", ".####."];
+
+const FIGURE_H4_B: [&str; 6] = [".####.", ".....#", ".#####", "#....#", "#....#", ".#####"];
+
+struct SymbolDictionary {
+    state: ArithState<'static>,
+    iadh: ArithIntCtx,
+    iadw: ArithIntCtx,
+    iaex: ArithIntCtx,
+    params: GenericRegionParams,
+    stats: Vec<u8>,
+}
+
+impl SymbolDictionary {
+    fn new(number: u32) -> Self {
+        let data = annex_h_segment_data(number);
+        assert_eq!(
+            data[..2],
+            [0x08, 0x00],
+            "arithmetic, SDTEMPLATE 2, no refinement"
+        );
+        let mut params = make_default_params(2);
+        params.set_gbat(&data[2..4]);
+        SymbolDictionary {
+            state: ArithState::new(&data[12..]).unwrap(),
+            iadh: ArithIntCtx::new(),
+            iadw: ArithIntCtx::new(),
+            iaex: ArithIntCtx::new(),
+            params,
+            stats: vec![0; stats_size(2)],
+        }
+    }
+
+    fn bitmap(&mut self, width: u32, height: u32) -> Vec<String> {
+        let mut image = Jbig2Image::new(width, height);
+        decode_generic_region(&self.params, &mut self.state, &mut image, &mut self.stats).unwrap();
+        rows(&image)
+    }
+}
+
+#[test]
+fn annex_h1_third_page_symbol_decodes_as_h1_describes() {
+    let mut dict = SymbolDictionary::new(16);
+    assert_eq!(dict.params.gbat[..2], [2, -1]);
+
+    assert_eq!(dict.iadh.decode(&mut dict.state).unwrap(), Some(6));
+    assert_eq!(dict.iadw.decode(&mut dict.state).unwrap(), Some(6));
+    assert_eq!(dict.bitmap(6, 6), FIGURE_H4_B, "Figure H.12 a)");
+    assert_eq!(dict.iadw.decode(&mut dict.state).unwrap(), None);
+    assert_eq!(dict.iaex.decode(&mut dict.state).unwrap(), Some(0));
+    assert_eq!(dict.iaex.decode(&mut dict.state).unwrap(), Some(1));
+}
+
+#[test]
+fn annex_h1_second_page_symbols_share_their_contexts() {
+    let mut dict = SymbolDictionary::new(9);
+
+    assert_eq!(dict.iadh.decode(&mut dict.state).unwrap(), Some(6));
+    assert_eq!(dict.iadw.decode(&mut dict.state).unwrap(), Some(6));
+    assert_eq!(dict.bitmap(6, 6), FIGURE_H4_A);
+    assert_eq!(dict.iadw.decode(&mut dict.state).unwrap(), Some(0));
+    assert_eq!(dict.bitmap(6, 6), FIGURE_H4_B);
+    assert_eq!(dict.iadw.decode(&mut dict.state).unwrap(), None);
+    assert_eq!(dict.iaex.decode(&mut dict.state).unwrap(), Some(0));
+    assert_eq!(dict.iaex.decode(&mut dict.state).unwrap(), Some(2));
+}
+
+#[test]
+fn annex_h1_pattern_dictionary_template_3_matches_its_mmr_twin() {
+    let arithmetic = annex_h_segment_data(12);
+    let mmr = annex_h_segment_data(5);
+    assert_eq!(arithmetic[..7], [0x06, 4, 4, 0, 0, 0, 15], "HDTEMPLATE 3");
+    assert_eq!(mmr[..7], [0x01, 4, 4, 0, 0, 0, 15], "HDMMR");
+
+    let mut params = make_default_params(3);
+    params.gbat[..2].copy_from_slice(&[-4, 0]);
+    let image = decode(&params, &arithmetic[7..], 64, 4);
+
+    let mut twin = Jbig2Image::new(64, 4);
+    decode_generic_mmr(&mmr[7..], &mut twin).unwrap();
+    assert!(twin.data.iter().any(|&b| b != 0));
+    assert_eq!(rows(&image), rows(&twin), "Figure H.7");
+}
+
+const TEMPLATES: [[&str; 3]; 4] = [
+    ["  4XXX3 ", " 2XXXXX1", "XXXXO   "],
+    ["  XXXX ", " XXXXX1", "XXXO   "],
+    [" XXX ", "XXXX1", "XXO  "],
+    ["", " XXXXX1", "XXXXO  "],
+];
+
+const SLTP_FIGURES: [[&str; 3]; 4] = [
+    ["  10011 ", " 0110010", "0101O   "],
+    ["  0011 ", " 110010", "101O   "],
+    [" 001 ", "11001", "01O  "],
+    ["", " 011001", "0101O  "],
+];
+
+fn origin(figure: &[&str; 3]) -> i64 {
+    figure[2].find('O').unwrap() as i64
+}
+
+fn template_pixels(template: u8, gbat: &[i8; 8]) -> Vec<(i64, i64)> {
+    let figure = &TEMPLATES[usize::from(template)];
+    let mut pixels = Vec::new();
+    for (dy, line) in (-2..=0).zip(figure) {
+        for (column, cell) in line.chars().enumerate() {
+            let dx = column as i64 - origin(figure);
+            match cell {
+                'X' => pixels.push((dx, dy)),
+                '1'..='4' => {
+                    let at = 2 * (cell as usize - '1' as usize);
+                    pixels.push((i64::from(gbat[at]), i64::from(gbat[at + 1])));
+                }
+                _ => {}
+            }
+        }
+    }
+    pixels
+}
+
+fn sltp_context(template: u8) -> usize {
+    let figure = &SLTP_FIGURES[usize::from(template)];
+    figure
+        .concat()
+        .chars()
+        .filter(|c| matches!(c, '0' | '1'))
+        .fold(0, |cx, c| cx << 1 | usize::from(c == '1'))
+}
+
+fn pixel(image: &Jbig2Image, x: i64, y: i64) -> u8 {
+    match (u32::try_from(x), u32::try_from(y)) {
+        (Ok(x), Ok(y)) => image.get_pixel(x, y),
+        _ => 0,
+    }
+}
+
+fn context(pixels: &[(i64, i64)], image: &Jbig2Image, x: i64, y: i64) -> usize {
+    pixels.iter().fold(0, |cx, &(dx, dy)| {
+        cx << 1 | usize::from(pixel(image, x + dx, y + dy))
+    })
+}
+
+fn encode(params: &GenericRegionParams, image: &Jbig2Image) -> Vec<u8> {
+    let pixels = template_pixels(params.gb_template, &params.gbat);
+    let mut encoder = MqEncoder::new();
+    let mut stats = vec![0; stats_size(params.gb_template)];
+    let mut ltp = false;
+    for y in 0..i64::from(image.height) {
+        if params.tpgdon {
+            let typical =
+                (0..i64::from(image.width)).all(|x| pixel(image, x, y) == pixel(image, x, y - 1));
+            let sltp = typical != ltp;
+            encoder.encode(&mut stats[sltp_context(params.gb_template)], u8::from(sltp));
+            ltp = typical;
+            if ltp {
+                continue;
+            }
+        }
+        for x in 0..i64::from(image.width) {
+            let cx = context(&pixels, image, x, y);
+            encoder.encode(&mut stats[cx], pixel(image, x, y));
+        }
+    }
+    encoder.flush()
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn at_pixel(&mut self) -> (i8, i8) {
+        loop {
+            let (x, y) = if self.below(2) == 0 {
+                (self.below(9) as i8 - 4, -(self.below(3) as i8))
+            } else {
+                (self.below(256) as u8 as i8, -(self.below(129) as i16) as i8)
+            };
+            if y < 0 || x < 0 {
+                return (x, y);
+            }
+        }
+    }
+}
+
+fn random_image(rng: &mut Rng, width: u32, height: u32) -> Jbig2Image {
+    let mut image = Jbig2Image::new(width, height);
+    let density = rng.below(8);
+    for y in 0..height {
+        if y > 0 && rng.below(3) == 0 {
+            for x in 0..width {
+                image.set_pixel(x, y, image.get_pixel(x, y - 1));
+            }
+            continue;
+        }
+        for x in 0..width {
+            image.set_pixel(x, y, u8::from(rng.below(8) < density));
+        }
+    }
+    image
+}
+
+#[test]
+fn the_sltp_contexts_are_figures_8_to_11_gathered_as_the_template_is() {
+    assert_eq!(sltp_context(2), 0b0011100101, "6.2.5.7 EXAMPLE");
+    for template in 0..4u8 {
+        let figure = &SLTP_FIGURES[usize::from(template)];
+        let mut image = Jbig2Image::new(8, 3);
+        for (y, line) in figure.iter().enumerate() {
+            for (x, cell) in line.chars().enumerate() {
+                image.set_pixel(x as u32, y as u32, u8::from(cell == '1'));
+            }
+        }
+        let pixels = template_pixels(template, &NOMINAL_AT[usize::from(template)]);
+        let cx = context(&pixels, &image, origin(figure), 2);
+        assert_eq!(cx, sltp_context(template), "template {template}");
+    }
+}
+
+#[test]
+fn decodes_what_the_test_encoder_wrote() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    for case in 0..600 {
+        let template = (case % 4) as u8;
+        let mut params = make_default_params(template);
+        params.tpgdon = case % 8 >= 4;
+        for at in 0..at_pixels(template) {
+            if rng.below(2) == 0 {
+                let (x, y) = rng.at_pixel();
+                params.gbat[2 * at] = x;
+                params.gbat[2 * at + 1] = y;
+            }
+        }
+        let width = 1 + rng.below(70) as u32;
+        let height = 1 + rng.below(12) as u32;
+        let image = random_image(&mut rng, width, height);
+
+        let coded = encode(&params, &image);
+        let decoded = decode(&params, &coded, width, height);
+        assert_eq!(rows(&decoded), rows(&image), "case {case}: {params:?}");
+    }
+}
+
+#[test]
+fn every_pixel_of_the_region_is_written() {
+    for template in 0..4u8 {
+        for tpgdon in [false, true] {
+            let mut params = make_default_params(template);
+            params.tpgdon = tpgdon;
+            let mut rng = Rng(u64::from(template) + 1);
+            for image in [random_image(&mut rng, 21, 9), Jbig2Image::new(21, 9)] {
+                let coded = encode(&params, &image);
+                let mut decoded = Jbig2Image::new(21, 9);
+                decoded.clear(1);
+                try_decode(&params, &coded, &mut decoded, stats_size(template)).unwrap();
+                assert_eq!(
+                    rows(&decoded),
+                    rows(&image),
+                    "template {template}, TPGDON {tpgdon}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn at_pixels_that_extend_a_row_of_the_template() {
+    let cases: [(u8, [i8; 8]); 4] = [
+        (0, [3, -1, -3, -1, -4, -1, -2, -2]),
+        (0, [-5, 0, 3, -2, 2, -2, -2, -2]),
+        (1, [-4, 0, 0, 0, 0, 0, 0, 0]),
+        (3, [-5, 0, 0, 0, 0, 0, 0, 0]),
+    ];
+    let mut rng = Rng(7);
+    for (template, gbat) in cases {
+        for tpgdon in [false, true] {
+            let mut params = make_default_params(template);
+            params.gbat = gbat;
+            params.tpgdon = tpgdon;
+            let image = random_image(&mut rng, 67, 11);
+            let coded = encode(&params, &image);
+            let decoded = decode(&params, &coded, 67, 11);
+            assert_eq!(rows(&decoded), rows(&image), "{params:?}");
+        }
+    }
+}
+
+#[test]
+fn pixels_decoded_in_the_sltp_context_share_it_with_sltp() {
+    for template in 0..4u8 {
+        let figure = &SLTP_FIGURES[usize::from(template)];
+        let mut image = Jbig2Image::new(72, 9);
+        for top in [0, 3, 6] {
+            for left in (0..64).step_by(9) {
+                for (dy, line) in figure.iter().enumerate() {
+                    for (dx, cell) in line.chars().enumerate() {
+                        let value = u8::from(cell == '1' || (cell == 'O' && left % 2 == 0));
+                        image.set_pixel(left + dx as u32, top + dy as u32, value);
+                    }
+                }
+            }
+        }
+        let mut params = make_default_params(template);
+        params.tpgdon = true;
+        let pixels = template_pixels(template, &params.gbat);
+        let shared = (0..9)
+            .flat_map(|y| (0..72).map(move |x| (x, y)))
+            .filter(|&(x, y)| context(&pixels, &image, x, y) == sltp_context(template))
+            .count();
+        assert!(
+            shared >= 8,
+            "template {template}: {shared} pixels in the SLTP context"
+        );
+
+        let coded = encode(&params, &image);
+        assert_eq!(
+            rows(&decode(&params, &coded, 72, 9)),
+            rows(&image),
+            "template {template}"
+        );
+    }
 }

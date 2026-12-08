@@ -127,7 +127,7 @@ pub(super) fn pack(codes: &[&str]) -> Vec<u8> {
         .collect()
 }
 
-fn row(image: &Jbig2Image, y: u32) -> String {
+pub(super) fn row(image: &Jbig2Image, y: u32) -> String {
     (0..image.width)
         .map(|x| if image.get_pixel(x, y) == 1 { '#' } else { '.' })
         .collect()
@@ -365,7 +365,7 @@ pub(super) fn annex_h_segment_data(number: u32) -> &'static [u8] {
     }
 }
 
-fn annex_h_generic_region(
+pub(super) fn annex_h_generic_region(
     number: u32,
 ) -> (
     crate::generic::GenericRegionParams,

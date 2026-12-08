@@ -162,7 +162,7 @@ fn assert_generic_header_bound(flags: u8, adaptive_template_bytes: usize) {
             adaptive_template_bytes
         );
     }
-    let mut complete = vec![0; adaptive_template_bytes];
+    let mut complete = vec![0xFF; adaptive_template_bytes];
     complete.extend_from_slice(&[0x00, 0x00]);
     assert!(decode_embedded(&generic_region_of(flags, &complete)).is_ok());
 }
@@ -170,6 +170,22 @@ fn assert_generic_header_bound(flags: u8, adaptive_template_bytes: usize) {
 #[test]
 fn generic_region_template_0_needs_eight_adaptive_template_bytes() {
     assert_generic_header_bound(0x00, 8);
+}
+
+#[test]
+fn generic_region_template_0_with_exttemplate_reads_32_adaptive_template_bytes() {
+    assert_eq!(
+        decode_embedded(&generic_region_of(0x10, &[0xFF; 31])).map(|_| ()),
+        Err(Jbig2Error::InvalidData(
+            "generic region segment too short".into()
+        ))
+    );
+    let mut complete = vec![0xFF; 32];
+    complete.extend_from_slice(&[0x00, 0x00]);
+    assert!(matches!(
+        decode_embedded(&generic_region_of(0x10, &complete)),
+        Err(Jbig2Error::UnsupportedFeature(_))
+    ));
 }
 
 #[test]
