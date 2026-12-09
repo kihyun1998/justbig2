@@ -451,3 +451,49 @@ fn a_dictionary_the_decoder_cannot_decode_is_reported_not_left_empty() {
         "{result:?}"
     );
 }
+
+fn extension(number: u32, extension_type: u32) -> Vec<u8> {
+    let mut data = extension_type.to_be_bytes().to_vec();
+    data.extend_from_slice(b"Title\0An example\0\0");
+    segment(number, 62, &[], &data)
+}
+
+#[test]
+fn an_extension_with_the_necessary_bit_is_unsupported() {
+    let page = |extension: Vec<u8>| {
+        decode_embedded(&embedded(&[
+            page_info(16, 16, 0),
+            extension,
+            end_of_page(2),
+        ]))
+    };
+    let comment = page(extension(1, 0x2000_0000)).unwrap();
+    assert_eq!(comment.len(), 1, "a single-byte coded comment is read past");
+    for necessary in [0xA000_0000, 0xE000_0001] {
+        assert_eq!(
+            page(extension(1, necessary)).map(|pages| pages.len()),
+            Err(Jbig2Error::UnsupportedFeature(
+                "extension segment marked necessary (T.88 7.4.14)".into()
+            )),
+            "{necessary:#010x}"
+        );
+    }
+}
+
+#[test]
+fn a_necessary_extension_without_the_reserved_bit_is_invalid_data() {
+    assert!(is_invalid_data(&[
+        page_info(16, 16, 0),
+        extension(1, 0x8000_0000),
+        end_of_page(2),
+    ]));
+}
+
+#[test]
+fn an_extension_shorter_than_its_type_field_is_invalid_data() {
+    assert!(is_invalid_data(&[
+        page_info(16, 16, 0),
+        segment(1, 62, &[], &[0xA0, 0x00, 0x00]),
+        end_of_page(2),
+    ]));
+}

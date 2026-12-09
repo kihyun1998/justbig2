@@ -284,6 +284,7 @@ impl Decoder {
             Some(SegmentType::ColorPalette) => Err(Jbig2Error::UnsupportedFeature(
                 "color palette (type 54)".into(),
             )),
+            Some(SegmentType::Extension) => check_extension(&self.segments[seg_idx].data),
             region if is_region(region) => {
                 let page = self.open_page(page_number)?;
                 self.pages[page].region_since_end_row = true;
@@ -555,16 +556,27 @@ fn referred_symbol_dicts<'a>(
 }
 
 fn compose_op(op: u8) -> Result<ComposeOp> {
-    match op {
-        0 => Ok(ComposeOp::Or),
-        1 => Ok(ComposeOp::And),
-        2 => Ok(ComposeOp::Xor),
-        3 => Ok(ComposeOp::Xnor),
-        4 => Ok(ComposeOp::Replace),
-        _ => Err(Jbig2Error::InvalidData(
-            "external combination operator above 4".into(),
-        )),
+    ComposeOp::from_u8(op)
+        .ok_or_else(|| Jbig2Error::InvalidData("external combination operator above 4".into()))
+}
+
+fn check_extension(data: &[u8]) -> Result<()> {
+    let extension_type = data
+        .get(..4)
+        .ok_or_else(|| Jbig2Error::InvalidData("extension segment too short".into()))?;
+    let necessary = extension_type[0] & 0x80 != 0;
+    let reserved = extension_type[0] & 0x20 != 0;
+    if necessary && !reserved {
+        return Err(Jbig2Error::InvalidData(
+            "necessary extension without the reserved bit (T.88 7.4.14)".into(),
+        ));
     }
+    if necessary {
+        return Err(Jbig2Error::UnsupportedFeature(
+            "extension segment marked necessary (T.88 7.4.14)".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn is_region(seg_type: Option<SegmentType>) -> bool {

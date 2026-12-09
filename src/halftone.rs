@@ -118,23 +118,20 @@ pub struct HalftoneRegionParams {
 
 impl HalftoneRegionParams {
     /// Parse halftone region params from segment data (after region info, 21 bytes).
-    pub fn parse(data: &[u8]) -> Option<(Self, usize)> {
+    pub fn parse(data: &[u8]) -> Result<(Self, usize)> {
         if data.len() < 21 {
-            return None;
+            return Err(Jbig2Error::InvalidData(
+                "halftone region segment too short".into(),
+            ));
         }
 
         let flags = data[0];
         let hmmr = flags & 1 != 0;
         let htemplate = (flags >> 1) & 3;
         let henableskip = (flags >> 3) & 1 != 0;
-        let hcombop = match (flags >> 4) & 7 {
-            0 => ComposeOp::Or,
-            1 => ComposeOp::And,
-            2 => ComposeOp::Xor,
-            3 => ComposeOp::Xnor,
-            4 => ComposeOp::Replace,
-            _ => ComposeOp::Or,
-        };
+        let hcombop = ComposeOp::from_u8((flags >> 4) & 7).ok_or_else(|| {
+            Jbig2Error::InvalidData("halftone combination operator above 4".into())
+        })?;
         let hdefpixel = (flags >> 7) & 1 != 0;
 
         let hgw = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
@@ -144,7 +141,7 @@ impl HalftoneRegionParams {
         let hrx = u16::from_be_bytes([data[17], data[18]]);
         let hry = u16::from_be_bytes([data[19], data[20]]);
 
-        Some((
+        Ok((
             HalftoneRegionParams {
                 hmmr,
                 htemplate,
@@ -164,21 +161,46 @@ impl HalftoneRegionParams {
 }
 
 /// Decode a halftone region: place patterns on a grid using gray-scale indices.
+///
+/// `gray_vals[ng][mg]` is the gray-scale value of grid position (`ng`, `mg`).
+///
+/// Fails with [`Jbig2Error::InvalidData`] when `gray_vals` holds fewer than
+/// HGW columns of HGH values, and when a gray-scale value is at or above the
+/// number of patterns in `pdict`: ITU-T T.88 6.6.5.2 gives no pattern for it.
+/// Both are checked before `image` is written, so a refused region leaves it
+/// as it was.
 pub fn decode_halftone_region(
     params: &HalftoneRegionParams,
     image: &mut Jbig2Image,
     pdict: &PatternDict,
     gray_vals: &[Vec<u32>],
 ) -> Result<()> {
+    let too_few = || Jbig2Error::InvalidData("fewer gray-scale values than grid positions".into());
+    let hgw = usize::try_from(params.hgw).map_err(|_| too_few())?;
+    let hgh = usize::try_from(params.hgh).map_err(|_| too_few())?;
+    let grid = gray_vals.get(..hgw).ok_or_else(too_few)?;
+    if grid.iter().any(|column| column.len() < hgh) {
+        return Err(too_few());
+    }
+    let past_the_last =
+        |gv: &u32| usize::try_from(*gv).map_or(true, |index| index >= pdict.patterns.len());
+    if grid
+        .iter()
+        .flat_map(|column| &column[..hgh])
+        .any(past_the_last)
+    {
+        return Err(Jbig2Error::InvalidData(
+            "gray-scale value past the last pattern".into(),
+        ));
+    }
+
     // Fill default pixel
     if params.hdefpixel {
         image.clear(1);
     }
 
-    let n_patterns = pdict.patterns.len() as u32;
-
-    for mg in 0..params.hgh {
-        for ng in 0..params.hgw {
+    for mg in 0..hgh {
+        for (ng, column) in grid.iter().enumerate() {
             // 8.8 fixed-point coordinate transform
             let x = ((params.hgx as i64)
                 + (mg as i64) * (params.hry as i64)
@@ -188,35 +210,8 @@ pub fn decode_halftone_region(
                 - (ng as i64) * (params.hry as i64))
                 >> 8;
 
-            // Skip mask check
-            if params.henableskip {
-                let px = x;
-                let py = y;
-                if px + pdict.hpw as i64 <= 0
-                    || px >= image.width as i64
-                    || py + pdict.hph as i64 <= 0
-                    || py >= image.height as i64
-                {
-                    continue;
-                }
-            }
-
-            // Get gray value (pattern index)
-            let mut gv = if (ng as usize) < gray_vals.len()
-                && (mg as usize) < gray_vals[ng as usize].len()
-            {
-                gray_vals[ng as usize][mg as usize]
-            } else {
-                0
-            };
-            if gv >= n_patterns {
-                gv = n_patterns.saturating_sub(1);
-            }
-
-            // Composite pattern onto output
-            if let Some(pat) = pdict.patterns.get(gv as usize) {
-                image.compose(pat, x, y, params.hcombop)?;
-            }
+            let pattern = &pdict.patterns[column[mg] as usize];
+            image.compose(pattern, x, y, params.hcombop)?;
         }
     }
 

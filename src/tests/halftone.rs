@@ -1,3 +1,4 @@
+use crate::error::Jbig2Error;
 use crate::halftone::{
     decode_halftone_region, HalftoneRegionParams, PatternDict, PatternDictParams,
 };
@@ -77,76 +78,59 @@ fn parse_halftone_region() {
     assert_eq!(consumed, 21);
 }
 
-#[test]
-fn decode_halftone_simple() {
-    // 2x2 grid of 4x4 patterns → 8x8 output
+fn two_patterns() -> PatternDict {
     let mut collective = Jbig2Image::new(8, 4);
-    // Pattern 0: all white, Pattern 1: top-left pixel black
     collective.set_pixel(4, 0, 1);
+    PatternDict::from_collective(&collective, 4, 4, 2)
+}
 
-    let pdict = PatternDict::from_collective(&collective, 4, 4, 2);
-
-    // HRX = horizontal step between columns, HRY = vertical step between rows
-    // For a simple grid: HRX = pattern_width (in 8.8), HRY = pattern_height (in 8.8)
-    // Coordinate formula: x = (HGX + mg*HRY + ng*HRX) >> 8
-    //                     y = (HGY + mg*HRX - ng*HRY) >> 8
-    // For orthogonal grid with no rotation: HRY=0 doesn't work because mg*HRX controls y.
-    // Actually HRX controls both x-step for ng and y-step for mg.
-    // For a 4x4 non-rotated grid: HRX=4<<8, HRY=0
-    //   cell(0,0): x=(0+0+0)>>8=0, y=(0+0-0)>>8=0
-    //   cell(1,0): x=(0+0+1024)>>8=4, y=(0+0-0)>>8=0
-    //   cell(0,1): x=(0+0+0)>>8=0, y=(0+1024-0)>>8=4
-    let params = HalftoneRegionParams {
+fn grid(hgw: u32, hgh: u32) -> HalftoneRegionParams {
+    HalftoneRegionParams {
         hmmr: false,
         htemplate: 0,
         henableskip: false,
         hcombop: ComposeOp::Or,
         hdefpixel: false,
-        hgw: 2,
-        hgh: 2,
+        hgw,
+        hgh,
         hgx: 0,
         hgy: 0,
         hrx: 4 << 8,
         hry: 0,
-    };
+    }
+}
+
+#[test]
+fn decode_halftone_simple() {
+    let pdict = two_patterns();
+    let params = grid(2, 2);
 
     let mut image = Jbig2Image::new(8, 8);
-    // Gray values: [[0,1],[1,0]] — checkerboard pattern selection
     let gray_vals = vec![vec![0u32, 1], vec![1, 0]];
 
     decode_halftone_region(&params, &mut image, &pdict, &gray_vals).unwrap();
 
-    // Cell (0,0) = pattern 0 (white) at (0,0)
     assert_eq!(image.get_pixel(0, 0), 0);
-    // Cell (1,0) = pattern 1 (has black at 0,0) placed at (4,0)
     assert_eq!(image.get_pixel(4, 0), 1);
 }
 
 #[test]
-fn halftone_with_skip() {
+fn halftone_with_skip_clips_a_pattern_past_the_region() {
     let mut collective = Jbig2Image::new(4, 4);
     collective.set_pixel(0, 0, 1);
     let pdict = PatternDict::from_collective(&collective, 4, 4, 1);
 
     let params = HalftoneRegionParams {
-        hmmr: false,
-        htemplate: 0,
         henableskip: true,
-        hcombop: ComposeOp::Or,
-        hdefpixel: false,
-        hgw: 3,
-        hgh: 1,
-        hgx: 0,
-        hgy: 0,
-        hrx: 4 << 8,
-        hry: 0,
+        ..grid(3, 1)
     };
 
-    // Image only 8 wide, third cell at x=8 should be skipped
     let mut image = Jbig2Image::new(8, 4);
     let gray_vals = vec![vec![0u32], vec![0], vec![0]];
 
     decode_halftone_region(&params, &mut image, &pdict, &gray_vals).unwrap();
+    assert_eq!(image.get_pixel(0, 0), 1);
+    assert_eq!(image.get_pixel(4, 0), 1);
 }
 
 #[test]
@@ -158,23 +142,129 @@ fn halftone_default_pixel() {
     };
 
     let params = HalftoneRegionParams {
-        hmmr: false,
-        htemplate: 0,
-        henableskip: false,
-        hcombop: ComposeOp::Or,
-        hdefpixel: true, // fill black
-        hgw: 0,
-        hgh: 0,
-        hgx: 0,
-        hgy: 0,
+        hdefpixel: true,
         hrx: 0,
-        hry: 0,
+        ..grid(0, 0)
     };
 
     let mut image = Jbig2Image::new(8, 8);
     decode_halftone_region(&params, &mut image, &pdict, &[]).unwrap();
 
-    // Should be filled with black (default pixel = 1)
     assert_eq!(image.get_pixel(0, 0), 1);
     assert_eq!(image.get_pixel(7, 7), 1);
+}
+
+#[test]
+fn a_gray_value_past_the_last_pattern_is_invalid_data() {
+    let pdict = two_patterns();
+    let params = grid(2, 1);
+
+    for gray in [2u32, u32::MAX] {
+        let mut image = Jbig2Image::new(8, 4);
+        let result = decode_halftone_region(&params, &mut image, &pdict, &[vec![0], vec![gray]]);
+        assert!(
+            matches!(result, Err(Jbig2Error::InvalidData(_))),
+            "gray value {gray}: {result:?}"
+        );
+    }
+
+    let mut image = Jbig2Image::new(8, 4);
+    decode_halftone_region(&params, &mut image, &pdict, &[vec![0], vec![1]]).unwrap();
+    assert_eq!(image.get_pixel(4, 0), 1, "the last pattern is drawn");
+
+    let skipping_the_last_column = HalftoneRegionParams {
+        henableskip: true,
+        ..grid(3, 1)
+    };
+    let mut image = Jbig2Image::new(8, 4);
+    let result = decode_halftone_region(
+        &skipping_the_last_column,
+        &mut image,
+        &pdict,
+        &[vec![0], vec![1], vec![7]],
+    );
+    assert!(
+        matches!(result, Err(Jbig2Error::InvalidData(_))),
+        "a position outside the region still needs a pattern: {result:?}"
+    );
+}
+
+#[test]
+fn a_combination_operator_above_4_is_invalid_data() {
+    let mut data = vec![0u8; 21];
+    for hcombop in 0..=4u8 {
+        data[0] = hcombop << 4;
+        assert!(
+            HalftoneRegionParams::parse(&data).is_ok(),
+            "HCOMBOP {hcombop}"
+        );
+    }
+    for hcombop in 5..=7u8 {
+        data[0] = hcombop << 4;
+        assert!(
+            matches!(
+                HalftoneRegionParams::parse(&data),
+                Err(Jbig2Error::InvalidData(_))
+            ),
+            "HCOMBOP {hcombop}"
+        );
+    }
+    assert!(matches!(
+        HalftoneRegionParams::parse(&data[..20]),
+        Err(Jbig2Error::InvalidData(_))
+    ));
+}
+
+#[test]
+fn gray_values_fewer_than_the_grid_are_invalid_data() {
+    let pdict = two_patterns();
+    let params = grid(2, 2);
+    let short_column = [vec![0u32, 1], vec![1]];
+    let missing_column = [vec![0u32, 1]];
+    for gray_vals in [&short_column[..], &missing_column[..]] {
+        let mut image = Jbig2Image::new(8, 8);
+        let result = decode_halftone_region(&params, &mut image, &pdict, gray_vals);
+        assert!(
+            matches!(result, Err(Jbig2Error::InvalidData(_))),
+            "{gray_vals:?}: {result:?}"
+        );
+    }
+
+    let skipping_the_last_column = HalftoneRegionParams {
+        henableskip: true,
+        ..grid(3, 1)
+    };
+    let mut image = Jbig2Image::new(8, 4);
+    let result = decode_halftone_region(
+        &skipping_the_last_column,
+        &mut image,
+        &pdict,
+        &[vec![0], vec![1]],
+    );
+    assert!(
+        matches!(result, Err(Jbig2Error::InvalidData(_))),
+        "a skipped position still needs its value: {result:?}"
+    );
+}
+
+#[test]
+fn a_refused_region_leaves_the_image_as_it_was() {
+    let pdict = two_patterns();
+    for hdefpixel in [false, true] {
+        let params = HalftoneRegionParams {
+            hdefpixel,
+            ..grid(2, 1)
+        };
+        let mut image = Jbig2Image::new(8, 4);
+        let result = decode_halftone_region(&params, &mut image, &pdict, &[vec![1], vec![9]]);
+        assert!(
+            matches!(result, Err(Jbig2Error::InvalidData(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            image.data,
+            Jbig2Image::new(8, 4).data,
+            "HDEFPIXEL {hdefpixel}"
+        );
+    }
 }

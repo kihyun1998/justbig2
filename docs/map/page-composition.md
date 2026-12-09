@@ -143,6 +143,19 @@ Read as follows:
 An external combination operator above 4 is `InvalidData`: 7.4.1.5 defines
 0 to 4. It is checked before the region is decoded.
 
+## Extension segments (7.4.14)
+
+- An extension segment whose data is shorter than the four-byte extension
+  type field 7.4.14 begins it with is `InvalidData`, and so is one whose
+  Necessary bit is 1 and Reserved bit (bit 29) 0: 7.4.14 says the Reserved
+  bit must then be 1.
+- One whose Necessary bit (bit 31 of the extension type) and Reserved bit
+  are 1 is `UnsupportedFeature`: 7.4.14 says a decoder that does not know how to parse
+  that extension type cannot decode the file to the intended page images, and
+  the decoder parses no extension type. The two types 7.4.15 defines, the
+  single-byte and multi-byte coded comments, have the bit 0.
+- Any other extension segment is read past.
+
 ## Not checked
 
 T.88 states these as requirements on the stream. The decoder does not check

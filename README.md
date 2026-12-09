@@ -143,20 +143,20 @@ let pixel = page.get_pixel(x, y);
 | 6, 7 | Text Region | Supported (arithmetic, refinement included) |
 | 16 | Pattern Dictionary | Not yet decoded (skipped) |
 | 20, 22, 23 | Halftone Region | Not yet decoded (skipped) |
+| 36 | Intermediate Generic Region | Not supported (`UnsupportedFeature`) |
 | 38, 39 | Generic Region | Supported |
 | 40, 42, 43 | Refinement Region | Not yet decoded (skipped) |
 | 48 | Page Information | Supported |
 | 49, 50, 51 | End of Page/Stripe/File | Supported |
-| 52 | Profile | Parsed (informational) |
+| 52 | Profile | Skipped |
 | 53 | Code Table | Not yet decoded (skipped) |
-| 62 | Extension | Parsed (comments) |
+| 54 | Color Palette | Not supported (`UnsupportedFeature`) |
+| 62 | Extension | Skipped; one marked necessary is an error (`docs/map/page-composition.md`) |
 
 ## Limitations
 
 - **Huffman-coded text regions** — Only arithmetic coding path is implemented. Arithmetic coding is used by the vast majority of real-world JBIG2 files. A Huffman-coded text region is left blank.
 - **Some symbol dictionaries** — An arithmetic-coded symbol dictionary that reuses the coding contexts of the one it refers to, a Huffman-coded one with refinement/aggregate coding, and one that selects a user-supplied Huffman table (code table segments are not decoded) fail with `Jbig2Error::UnsupportedFeature`.
-- **Color Palette segments (type 54)** — Not implemented. Defined in the spec but rarely used in practice.
-- **Intermediate Generic Region (type 36)** — Not implemented. Not seen in real-world files.
 - **12 adaptive template pixels (T.88 amendment 2)** — Not supported.
 - **Colored region segments (T.88 amendment 3)** — Not supported.
 

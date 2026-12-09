@@ -147,15 +147,15 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 
 ### Step 4.5 — 디코더 컨텍스트
 
-- `Jbig2Ctx` — 상태 머신 (6개 상태), 세그먼트 저장, 페이지 관리
-- `data_in(buf)` — 스트리밍 입력
+- `Decoder` — 상태 머신 (6개 상태), 세그먼트 저장, 페이지 관리
+- `write(buf)` — 스트리밍 입력
 - `page_out() -> Option<Jbig2Image>` — 완성된 페이지 반환
 - 글로벌 컨텍스트 (Embedded 모드용)
 
 - 세그먼트는 페이지 연관(page association)이 가리키는 페이지로 (T.88 7.2.6), Sequential/Random-access 구성은 Annex D
 - 한 번 실패한 디코더는 이후 모든 `write`에 같은 오류를 돌려준다
 
-**테스트:** `tests::decoder::sequential_state_machine`, `embedded_mode`, `incremental_write`, `no_page_before_complete`, `each_segment_goes_to_the_page_its_page_association_names`, `segment_acting_on_a_page_outside_its_information_and_end_is_invalid_data`, `second_page_information_for_an_open_page_is_ignored`, `page_information_after_its_end_of_page_is_invalid_data`, `page_segments_not_associated_with_a_page_are_invalid_data`, `dictionary_associated_with_a_page_not_begun_is_kept`, `end_of_file_inside_a_page_is_invalid_data`, `nothing_after_the_end_of_file_is_read_or_kept`, `region_with_a_combination_operator_above_4_is_invalid_data`, `random_access_file_decodes_as_its_sequential_twin`, `an_error_is_returned_by_every_later_write`, `combination_operator_is_checked_before_the_region_is_decoded`
+**테스트:** `tests::decoder::sequential_state_machine`, `embedded_mode`, `incremental_write`, `no_page_before_complete`, `each_segment_goes_to_the_page_its_page_association_names`, `segment_acting_on_a_page_outside_its_information_and_end_is_invalid_data`, `second_page_information_for_an_open_page_is_ignored`, `page_information_after_its_end_of_page_is_invalid_data`, `page_segments_not_associated_with_a_page_are_invalid_data`, `dictionary_associated_with_a_page_not_begun_is_kept`, `end_of_file_inside_a_page_is_invalid_data`, `nothing_after_the_end_of_file_is_read_or_kept`, `region_with_a_combination_operator_above_4_is_invalid_data`, `random_access_file_decodes_as_its_sequential_twin`, `an_error_is_returned_by_every_later_write`, `combination_operator_is_checked_before_the_region_is_decoded`, `an_extension_with_the_necessary_bit_is_unsupported`, `a_necessary_extension_without_the_reserved_bit_is_invalid_data`, `an_extension_shorter_than_its_type_field_is_invalid_data`
 
 ---
 
@@ -293,10 +293,10 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 ### Step 10.2 — 하프톤 영역 디코딩
 
 - 그리드 배치 (HGW, HGH, HGX, HGY, HRX, HRY) — 8.8 고정소수점 좌표 변환
-- Skip 마스크 (HENABLESKIP)
+- HENABLESKIP은 그레이 비트플레인 디코딩(6.6.5.1)에만 쓰이고, 배치는 모든 격자 위치에 그린다 (6.6.5.2, `docs/map/halftone-region-decoding.md`)
 - 합성 연산자 적용, 기본 픽셀
 
-**테스트:** `tests::halftone::parse_halftone_region`, `decode_halftone_simple`, `halftone_with_skip`, `halftone_default_pixel`
+**테스트:** `tests::halftone::parse_halftone_region`, `decode_halftone_simple`, `halftone_with_skip_clips_a_pattern_past_the_region`, `halftone_default_pixel`, `a_gray_value_past_the_last_pattern_is_invalid_data`, `a_combination_operator_above_4_is_invalid_data`, `gray_values_fewer_than_the_grid_are_invalid_data`
 
 ---
 
@@ -304,7 +304,7 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 
 ### Step 11.1 — annex-h.jbig2 디코딩
 
-- jbig2dec 번들 테스트 파일 (`annex-h.jbig2`)
+- ITU-T T.88 Annex H.1 데이터스트림 (`annex-h.jbig2`)
 - Full file header → 세그먼트 파싱 → 페이지 출력
 - 디코딩 결과 비트맵 해시 검증
 
@@ -313,7 +313,7 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 ### Step 11.2 — Embedded 모드 (PDF 내장)
 
 - 헤더 없는 스트림, 글로벌 심볼 사전
-- `Jbig2GlobalCtx` → `Jbig2Ctx` 전달
+- `Decoder::parse_globals` → `Decoder::set_global_segments` 전달
 
 **테스트:** `integration::decode_embedded_stream`
 

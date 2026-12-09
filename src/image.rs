@@ -13,6 +13,19 @@ pub enum ComposeOp {
     Replace = 4,
 }
 
+impl ComposeOp {
+    pub(crate) fn from_u8(op: u8) -> Option<Self> {
+        match op {
+            0 => Some(ComposeOp::Or),
+            1 => Some(ComposeOp::And),
+            2 => Some(ComposeOp::Xor),
+            3 => Some(ComposeOp::Xnor),
+            4 => Some(ComposeOp::Replace),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Jbig2Image {
     pub width: u32,
