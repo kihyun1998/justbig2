@@ -1,4 +1,5 @@
-use super::generic::{rows, FIGURE_H4_A, FIGURE_H4_B};
+use super::generic::{figure_h6, rows, FIGURE_H4_A, FIGURE_H4_B};
+use super::halftone::FIGURE_H11;
 use super::refinement::image;
 use super::symbol_dict::FIGURE_H2;
 use crate::header::MAGIC;
@@ -121,4 +122,24 @@ fn annex_h1_pages_2_and_3_carry_the_text_region_of_figure_h5() {
     assert_eq!((pages[2].width, pages[2].height), (37, 8));
     assert_eq!(page_rows(&pages[2], (0, 0), (37, 8)), figure_h5(), "page 3");
     assert_eq!(page_rows(&pages[1], (4, 1), (37, 8)), figure_h5(), "page 2");
+}
+
+#[test]
+fn annex_h1_page_2_is_figure_h1() {
+    let pages = decode(include_bytes!("../../tests/fixtures/annex-h.jbig2")).unwrap();
+    let mut figure_h1 = Jbig2Image::new(64, 56);
+    for (region, x, y) in [
+        (image(&figure_h5()), 4, 1),
+        (image(&figure_h6()), 4, 11),
+        (image(&FIGURE_H11), 16, 15),
+    ] {
+        figure_h1.compose(&region, x, y, ComposeOp::Or).unwrap();
+    }
+    assert_eq!(page_rows(&pages[1], (0, 0), (64, 56)), rows(&figure_h1));
+}
+
+#[test]
+fn annex_h1_page_1_carries_the_halftone_region_of_figure_h11() {
+    let pages = decode(include_bytes!("../../tests/fixtures/annex-h.jbig2")).unwrap();
+    assert_eq!(page_rows(&pages[0], (16, 15), (32, 36)), FIGURE_H11);
 }

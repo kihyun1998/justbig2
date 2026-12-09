@@ -110,8 +110,8 @@ end (#19):
 - The whole fixture decodes to three pages. Page 3 and the text region on
   page 2 are Figure H.5 as H.1 39) xxi) draws it
   (`annex_h1_pages_2_and_3_carry_the_text_region_of_figure_h5`). Page 1's
-  text region is Huffman-coded and left blank, and the halftone region on
-  pages 1 and 2 is not decoded (#4).
+  text region is Huffman-coded and left blank; the halftone region on
+  pages 1 and 2 is `halftone-region-decoding.md`'s.
 - The test encoder `Coder` in `src/tests/symbol_dict.rs` writes the integer,
   IAID, generic and refinement decisions with `MqEncoder`; the tests decode
   what it writes for height classes, export runs, refinement and

@@ -291,12 +291,16 @@ fn annex_h1_generic_region_decodes_to_figure_h6() {
 
     let image = decode(&params, coded, image.width, image.height);
 
+    assert_eq!(rows(&image), figure_h6());
+}
+
+pub(super) fn figure_h6() -> Vec<String> {
     let edge = "#".repeat(54);
     let side = format!("##{}##", ".".repeat(50));
     let mut figure_h6 = vec![edge.clone(); 2];
     figure_h6.extend(vec![side; 40]);
     figure_h6.extend(vec![edge; 2]);
-    assert_eq!(rows(&image), figure_h6);
+    figure_h6
 }
 
 pub(super) const FIGURE_H4_A: [&str; 6] =
@@ -403,7 +407,7 @@ fn origin(figure: &[&str; 3]) -> i64 {
     figure[2].find('O').unwrap() as i64
 }
 
-fn template_pixels(template: u8, gbat: &[i8; 8]) -> Vec<(i64, i64)> {
+fn template_pixels(template: u8, gbat: &[i16; 8]) -> Vec<(i64, i64)> {
     let figure = &TEMPLATES[usize::from(template)];
     let mut pixels = Vec::new();
     for (dy, line) in (-2..=0).zip(figure) {
@@ -458,20 +462,45 @@ pub(super) fn encode_into(
     params: &GenericRegionParams,
     image: &Jbig2Image,
 ) {
-    let pixels = template_pixels(params.gb_template, &params.gbat);
+    let gbat = params.gbat.map(i16::from);
+    encode_skipping(
+        encoder,
+        stats,
+        params.gb_template,
+        &gbat,
+        params.tpgdon,
+        image,
+        None,
+    );
+}
+
+pub(super) fn encode_skipping(
+    encoder: &mut MqEncoder,
+    stats: &mut [ArithCx],
+    gb_template: u8,
+    gbat: &[i16; 8],
+    tpgdon: bool,
+    image: &Jbig2Image,
+    skip: Option<&Jbig2Image>,
+) {
+    let pixels = template_pixels(gb_template, gbat);
     let mut ltp = false;
     for y in 0..i64::from(image.height) {
-        if params.tpgdon {
+        if tpgdon {
             let typical =
                 (0..i64::from(image.width)).all(|x| pixel(image, x, y) == pixel(image, x, y - 1));
             let sltp = typical != ltp;
-            encoder.encode(&mut stats[sltp_context(params.gb_template)], u8::from(sltp));
+            encoder.encode(&mut stats[sltp_context(gb_template)], u8::from(sltp));
             ltp = typical;
             if ltp {
                 continue;
             }
         }
         for x in 0..i64::from(image.width) {
+            if skip.is_some_and(|skip| pixel(skip, x, y) == 1) {
+                assert_eq!(pixel(image, x, y), 0, "a skipped pixel is 0");
+                continue;
+            }
             let cx = context(&pixels, image, x, y);
             encoder.encode(&mut stats[cx], pixel(image, x, y));
         }
@@ -534,7 +563,7 @@ fn the_sltp_contexts_are_figures_8_to_11_gathered_as_the_template_is() {
                 image.set_pixel(x as u32, y as u32, u8::from(cell == '1'));
             }
         }
-        let pixels = template_pixels(template, &NOMINAL_AT[usize::from(template)]);
+        let pixels = template_pixels(template, &NOMINAL_AT[usize::from(template)].map(i16::from));
         let cx = context(&pixels, &image, origin(figure), 2);
         assert_eq!(cx, sltp_context(template), "template {template}");
     }
@@ -625,7 +654,7 @@ fn pixels_decoded_in_the_sltp_context_share_it_with_sltp() {
         }
         let mut params = make_default_params(template);
         params.tpgdon = true;
-        let pixels = template_pixels(template, &params.gbat);
+        let pixels = template_pixels(template, &params.gbat.map(i16::from));
         let shared = (0..9)
             .flat_map(|y| (0..72).map(move |x| (x, y)))
             .filter(|&(x, y)| context(&pixels, &image, x, y) == sltp_context(template))

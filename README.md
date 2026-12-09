@@ -6,7 +6,7 @@ Decodes JBIG2 (ITU T.88) compressed bi-level images used in PDF documents, fax t
 
 ## Features
 
-- **JBIG2 decoding** — Generic and Text regions; see [Supported Segment Types](#supported-segment-types) for what is not decoded yet
+- **JBIG2 decoding** — Generic, Text and Halftone regions; see [Supported Segment Types](#supported-segment-types) for what is not decoded yet
 - **Arithmetic & MMR coding** — MQ arithmetic decoder + CCITT Group 4
 - **Symbol dictionaries** — Glyph reuse across pages
 - **Streaming API** — Feed data incrementally or all at once
@@ -78,8 +78,10 @@ allocation would pass it. The limit counts the page bitmap (the growth of a
 page of unknown height included), every generic and text region bitmap, symbol dictionary slots,
 every symbol bitmap a dictionary decodes or copies, each refined symbol
 instance, the symbol ID (IAID) context of each text region and
-refinement/aggregate-coded dictionary and, with globals, the globals stream
-too.
+refinement/aggregate-coded dictionary, each pattern dictionary's collective
+bitmap, pattern slots and patterns, each halftone region's bitmap, skip mask,
+gray-scale bitplanes and gray-scale values and, with globals, the globals
+stream too.
 
 ```rust
 const LIMIT: usize = 256 * 1024 * 1024;
@@ -141,8 +143,9 @@ let pixel = page.get_pixel(x, y);
 | 0 | Symbol Dictionary | Supported (arithmetic; Huffman with the standard tables and no refinement/aggregate coding) |
 | 4 | Intermediate Text Region | Not yet decoded (skipped) |
 | 6, 7 | Text Region | Supported (arithmetic, refinement included) |
-| 16 | Pattern Dictionary | Not yet decoded (skipped) |
-| 20, 22, 23 | Halftone Region | Not yet decoded (skipped) |
+| 16 | Pattern Dictionary | Supported (arithmetic and MMR) |
+| 20 | Intermediate Halftone Region | Not yet decoded (skipped) |
+| 22, 23 | Halftone Region | Supported (arithmetic and MMR) |
 | 36 | Intermediate Generic Region | Not supported (`UnsupportedFeature`) |
 | 38, 39 | Generic Region | Supported |
 | 40, 42, 43 | Refinement Region | Not yet decoded (skipped) |

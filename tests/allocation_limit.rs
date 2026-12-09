@@ -110,3 +110,57 @@ fn a_huffman_dictionary_of_many_empty_symbols_allocates_within_the_limit() {
         "{allocated} bytes allocated under a limit of {LIMIT}"
     );
 }
+
+#[test]
+fn a_halftone_region_allocates_what_it_charges() {
+    const GRID: u32 = 2048;
+    let mut pattern_dictionary = vec![0x01, 1, 1];
+    pattern_dictionary.extend_from_slice(&1u32.to_be_bytes());
+    let white_row = 0x80;
+    pattern_dictionary.push(white_row);
+
+    let mut halftone = GRID.to_be_bytes().to_vec();
+    halftone.extend_from_slice(&GRID.to_be_bytes());
+    halftone.extend_from_slice(&[0; 9]);
+    let arithmetic_template_3 = 3 << 1;
+    halftone.push(arithmetic_template_3);
+    halftone.extend_from_slice(&GRID.to_be_bytes());
+    halftone.extend_from_slice(&GRID.to_be_bytes());
+    halftone.extend_from_slice(&[0; 8]);
+    halftone.extend_from_slice(&0x0100u16.to_be_bytes());
+    halftone.extend_from_slice(&[0, 0]);
+    halftone.extend_from_slice(&[0x00, 0x00]);
+    let mut referring = 2u32.to_be_bytes().to_vec();
+    referring.extend_from_slice(&[23, 1 << 5, 1, 1]);
+    referring.extend_from_slice(&(halftone.len() as u32).to_be_bytes());
+    referring.extend_from_slice(&halftone);
+
+    let stream = [
+        page_info(1, 1),
+        segment(1, 16, &pattern_dictionary),
+        referring,
+        segment(3, 49, &[]),
+    ]
+    .concat();
+
+    let bitmap = (GRID / 8 * GRID) as usize;
+    let charged = 1
+        + 1
+        + 2 * std::mem::size_of::<justbig2::image::Jbig2Image>()
+        + 2
+        + bitmap
+        + 4 * (GRID * GRID) as usize
+        + 2 * bitmap;
+    let uncounted = 64 << 10;
+
+    let _alone = ONE_TEST_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let before = ALLOCATED.load(Ordering::Relaxed);
+    let pages = decode_embedded_with_limit(&stream, charged).unwrap();
+    let allocated = ALLOCATED.load(Ordering::Relaxed) - before;
+
+    assert_eq!(pages.len(), 1);
+    assert!(
+        allocated <= charged + uncounted,
+        "{allocated} bytes allocated, {charged} charged"
+    );
+}

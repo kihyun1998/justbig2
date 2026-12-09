@@ -19,9 +19,9 @@ read from pages 28 to 32 of the PDF rendered with `pypdfium2`.
 - The order matters only where invocations share contexts: the symbols of
   one symbol dictionary (6.5.5), which share their GB contexts
   (`symbol-dictionary-decoding.md`), and the bitplanes of one gray-scale
-  image (C.5), which the decoder does not decode yet (#4).
-  `grep -rn decode_generic_region src --include=*.rs` outside `src/tests/`
-  shows what calls the module.
+  image (C.5, `halftone-region-decoding.md`).
+  `grep -rn "decode_generic_region\|decode_bitmap" src --include=*.rs`
+  outside `src/tests/` shows what calls the module.
 - The context for SLTP is Figures 8 to 11 gathered in the same order:
   `0b10011_0110010_0101`, `0b0011_110010_101`, `0b001_11001_01` and
   `0b011001_0101`, one group per template row. Figure 10 gathered so is
@@ -69,11 +69,14 @@ read from pages 28 to 32 of the PDF rendered with `pypdfium2`.
 - T.88 itself places one AT pixel outside Figure 7: Table 27 decodes a
   pattern dictionary with GBATX1 = -HDPW, and HDPW is a one-byte field from
   1 to 255 (7.4.4.1.2). From 129 up, -HDPW is outside Figure 7's range of
-  -128 to 127 and outside what `gbat` (`i8`) holds, so the module cannot
-  decode such a dictionary. Nothing reaches it yet, since pattern
-  dictionaries are not decoded (#4): the `grep` above shows the callers. A
-  caller of that kind needs the check to move to
-  where the AT flags of 7.4.6.3 are read, and a wider `gbat`.
+  -128 to 127, outside Table 2's 8-bit GBATX and outside what `gbat` (`i8`)
+  holds. `decode_generic_region` takes `gbat` and passes it on widened to
+  `decode_bitmap`, the crate's own entry point, which takes the AT pixels as
+  `i16`; the pattern dictionary decoder calls `decode_bitmap` with -HDPW
+  (#4, `halftone-region-decoding.md`). The Figure 7 check that stays in the
+  module is the one decoding needs: an AT pixel in a row below, or on or
+  right of the pixel in its own row, is `InvalidData` at any width
+  (`a_pattern_wider_than_128_pixels_decodes_with_the_at_pixel_of_table_27`).
 
 ## Unknown data length
 
@@ -136,8 +139,13 @@ Table 37 in 7.4.6.4 (#21).
   with it, since `gbat` holds four AT pixels. 7.4.6.2 and 7.4.6.3 give the
   bit a meaning only for template 0; with templates 1 to 3 it changes
   nothing. `codeStreamTest1_TT7` sets it.
-- `use_skip` and `mmr`: there is no SKIP bitmap in the interface, and MMR
-  data goes to `mmr::decode_mmr_bitmap` (`mmr-decoding.md`).
+- `use_skip` and `mmr` in `decode_generic_region`: its interface has no
+  SKIP bitmap, and MMR data goes to `mmr::decode_mmr_bitmap`
+  (`mmr-decoding.md`). `decode_bitmap` takes a SKIP bitmap (6.2.5.6): a
+  pixel it marks is left 0 and not decoded, and it still reads as 0 in the
+  contexts of the pixels after it. The gray-scale image decoder passes HSKIP
+  there (`halftone-region-decoding.md`). A SKIP bitmap of another size than
+  the region is `InternalError`.
 
 ## Checked against
 
@@ -177,3 +185,11 @@ Table 37 in 7.4.6.4 (#21).
   which copied the rows into a buffer instead of checking each read: with
   a slice for every template the page took about 33 ms against 29 ms, and
   reading every run whole at every pixel about 34 ms.
+- The SKIP bitmap (#4) is a type parameter of the row decoder, and every
+  region but a gray-scale bitplane is decoded with the type that skips
+  nothing. Checking an `Option` at each pixel instead made `F01_200_TT10`
+  slower: against commit c0feaa5, the median of 101 alternating pairs was
+  1.022, 1.026 and 1.037 times as long over three sets, and 1.006, 1.007 and
+  0.966 with the type parameter (release build, 2026-12-09). The processor
+  was busy with other work: the median decode took 165 to 362 ms against a
+  fastest of 33 to 40 ms, so only the pair ratios are read.

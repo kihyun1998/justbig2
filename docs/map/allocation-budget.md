@@ -55,12 +55,16 @@ declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
   aggregated symbols, Huffman height class collective bitmaps, exported
   input symbols), the bitmap of each refined symbol instance, the IAID
   context of each text region and of each refinement/aggregate-coded
-  dictionary (`1 << SBSYMCODELEN` bytes), and, at module level, pattern
-  slots and pattern bitmaps. Not counted: the `page_out` clone of a finished
+  dictionary (`1 << SBSYMCODELEN` bytes), each pattern dictionary's
+  collective bitmap, pattern slots and pattern bitmaps, and each halftone
+  region's bitmap, HSKIP, two gray-scale bitplanes (the one being decoded
+  and the one above it) and its gray-scale values (4 bytes each,
+  `halftone-region-decoding.md`). Not counted: the `page_out` clone of a finished
   page, the allocations #1 left out (the referred-to list, segment data),
   the MMR decoder's lists of changing elements, which #14 left out
   (`mmr-decoding.md`), and the context tables whose size the stream does
-  not set: the GB contexts (at most 65,536 bytes, template 0), the GR
+  not set: the GB contexts (at most 65,536 bytes, template 0; one set per
+  pattern dictionary and per halftone region's bitplanes), the GR
   contexts (at most 8,192 bytes) and the integer decoders' contexts (512
   bytes each), allocated once per region or dictionary
   (`symbol-dictionary-decoding.md`, `text-region-decoding.md`).

@@ -7,6 +7,7 @@ use crate::arith::{ArithCx, ArithState};
 use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
 use crate::generic::{self, GenericRegionParams};
+use crate::halftone::{self, PatternDict};
 use crate::header::{FileHeader, Organization};
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::mmr;
@@ -38,6 +39,8 @@ pub struct StoredSegment {
     pub data: Vec<u8>,
     /// Decoded symbol dictionary result, if any.
     pub symbol_dict: Option<SymbolDict>,
+    /// Decoded pattern dictionary result, if any.
+    pub pattern_dict: Option<PatternDict>,
 }
 
 #[derive(Debug, Clone)]
@@ -233,6 +236,7 @@ impl Decoder {
             header,
             data: Vec::new(),
             symbol_dict: None,
+            pattern_dict: None,
         });
         if self.state == DecoderState::SequentialHeader {
             self.state = DecoderState::SequentialBody;
@@ -311,6 +315,7 @@ impl Decoder {
                 self.end_stripe(page, seg_idx)
             }
             Some(SegmentType::SymbolDictionary) => self.decode_symbol_dictionary(seg_idx),
+            Some(SegmentType::PatternDictionary) => self.decode_pattern_dictionary(seg_idx),
             Some(SegmentType::ColorPalette) => Err(Jbig2Error::UnsupportedFeature(
                 "color palette (type 54)".into(),
             )),
@@ -326,6 +331,10 @@ impl Decoder {
                     Some(SegmentType::ImmediateTextRegion)
                     | Some(SegmentType::ImmediateLosslessTextRegion) => {
                         self.decode_immediate_text(seg_idx, page)
+                    }
+                    Some(SegmentType::ImmediateHalftoneRegion)
+                    | Some(SegmentType::ImmediateLosslessHalftoneRegion) => {
+                        self.decode_immediate_halftone(seg_idx, page)
                     }
                     Some(SegmentType::IntermediateGenericRegion) => {
                         Err(Jbig2Error::UnsupportedFeature(
@@ -559,6 +568,48 @@ impl Decoder {
         Ok(())
     }
 
+    fn decode_pattern_dictionary(&mut self, seg_idx: usize) -> Result<()> {
+        let segment = &self.segments[seg_idx];
+        if !segment.header.referred_to_segments.is_empty() {
+            return Err(Jbig2Error::InvalidData(
+                "pattern dictionary referring to another segment (T.88 7.3.1)".into(),
+            ));
+        }
+        let dict = halftone::decode_pattern_dictionary(&segment.data, &mut self.budget)?;
+        self.segments[seg_idx].pattern_dict = Some(dict);
+        Ok(())
+    }
+
+    fn decode_immediate_halftone(&mut self, seg_idx: usize, page: usize) -> Result<()> {
+        let segment = &self.segments[seg_idx];
+        let data = &segment.data;
+        if data.len() < 17 {
+            return Err(Jbig2Error::InvalidData(
+                "halftone region segment too short".into(),
+            ));
+        }
+        let rsi = RegionSegmentInfo::parse(&data[..17])?;
+        let op = compose_op(rsi.op)?;
+        let pdict = match segment.header.referred_to_segments[..] {
+            [number] => referred_segment(&self.segments, &self.global_segments, number)
+                .and_then(|referred| referred.pattern_dict.as_ref()),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            Jbig2Error::InvalidData(
+                "halftone region not referring to exactly one pattern dictionary".into(),
+            )
+        })?;
+        let image = halftone::decode_halftone_bitmap(
+            &data[17..],
+            rsi.width,
+            rsi.height,
+            pdict,
+            &mut self.budget,
+        )?;
+        self.draw_region(page, &image, &rsi, op)
+    }
+
     fn decode_immediate_text(&mut self, seg_idx: usize, page: usize) -> Result<()> {
         let data = &self.segments[seg_idx].data;
         if data.len() < 17 {
@@ -608,14 +659,20 @@ fn referred_symbol_dicts<'a>(
 ) -> Vec<&'a SymbolDict> {
     referred
         .iter()
-        .filter_map(|&number| {
-            segments
-                .iter()
-                .chain(global_segments)
-                .find(|s| s.header.number == number)
-        })
+        .filter_map(|&number| referred_segment(segments, global_segments, number))
         .filter_map(|s| s.symbol_dict.as_ref())
         .collect()
+}
+
+fn referred_segment<'a>(
+    segments: &'a [StoredSegment],
+    global_segments: &'a [StoredSegment],
+    number: u32,
+) -> Option<&'a StoredSegment> {
+    segments
+        .iter()
+        .chain(global_segments)
+        .find(|s| s.header.number == number)
 }
 
 fn compose_op(op: u8) -> Result<ComposeOp> {

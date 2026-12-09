@@ -15,8 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     generic and text region bitmap, symbol dictionary slots, every symbol
     bitmap a dictionary decodes or copies, each refined symbol instance, the
     symbol ID (IAID) context of each text region and
-    refinement/aggregate-coded dictionary, and the globals stream. A request
-    that would pass it fails before it allocates.
+    refinement/aggregate-coded dictionary, each pattern dictionary's
+    collective bitmap, pattern slots and patterns, each halftone region's
+    bitmap, skip mask, gray-scale bitplanes and gray-scale values, and the
+    globals stream. A request that would pass it fails before it allocates.
   - `Decoder::new_with_limit()` and `Decoder::new_embedded_with_limit()`: a
     streaming decoder with the same limit, over its whole life and every page
   - `Decoder::parse_globals_with_limit()`: cached globals parsed under the limit
@@ -26,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `Page::add_result_with_budget()`, `SymbolDict::try_new()` and
     `PatternDict::try_from_collective()`
 - CI job running the library tests on a 32-bit target (i686-unknown-linux-gnu)
+- Pattern dictionary (type 16) and immediate halftone region (types 22 and 23) segments are decoded, as ITU-T T.88 6.6, 6.7 and Annex C describe, with arithmetic and MMR coding, the skipping of grid positions that draw nothing (HENABLESKIP) included, and a halftone region finds its pattern dictionary in the stream or in the globals. The decoder skipped them, so their regions were left blank; the halftone regions of pages 1 and 2 of the T.88 Annex H.1 datastream now decode to Figure H.11, and page 2 to Figure H.1. A halftone region that does not refer to exactly one pattern dictionary (T.88 7.3.1), a pattern dictionary that refers to any segment (7.3.1), and an MMR-coded gray-scale bitplane without the EOFB T.88 6.2.6 requires there, are an `InvalidData` error. Intermediate halftone region segments (type 20) are still skipped
+- `StoredSegment::pattern_dict`, the decoded pattern dictionary of a stored segment; code that builds a `StoredSegment` with a struct literal sets it
 
 ### Changed
 - MSRV is 1.78.0 instead of 1.56.0, on which this code did not build
@@ -49,7 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A text region that T.88 6.4 cannot decode is an `InvalidData` error instead of `Ok`: data shorter than its header (the segment was skipped), a symbol ID that names no symbol of the dictionaries it refers to, more symbol instances than SBNUMINSTANCES, a negative symbol instance T (CURT), a refinement indicator other than 0 or 1, or a refined instance of negative size. A text region that refers to no dictionary is decoded too, so one whose data part is empty fails with the `InvalidData` error empty arithmetic-coded data gives
 - The T.88 conformance streams `codeStreamTest1_TT2` to `TT5`, `TT7` and `codeStreamTest2_TT6` are `InvalidData` errors instead of `Ok` pages with blank text regions: their text regions refer to no dictionary, and their dictionaries do not decode by T.88 (`docs/map/symbol-dictionary-decoding.md`)
 - `halftone::decode_halftone_region()` fails with `InvalidData` when a gray-scale value at any grid position is at or above the number of patterns, which ITU-T T.88 6.6.5.2 gives no pattern for, instead of drawing the last pattern (or, with no pattern at all, drawing nothing), and when `gray_vals` holds fewer than HGW columns of HGH values, instead of drawing pattern 0 where a value is missing; it no longer skips the grid positions whose pattern falls outside the region when HENABLESKIP is set, as 6.6.5.2 draws every position; a refused region leaves the bitmap as it was
-- `halftone::HalftoneRegionParams::parse()` returns a `Result` instead of an `Option`: data shorter than its 21 bytes, and a combination operator (HCOMBOP) above 4, which ITU-T T.88 7.4.5.1.1 does not define, are `InvalidData`, where HCOMBOP 5 to 7 was read as OR
+- `halftone::decode_halftone_region()` fills the region with 0 before drawing when HDEFPIXEL is 0, as ITU-T T.88 6.6.5 step 1 says, instead of keeping what the bitmap held
+- `halftone::HalftoneRegionParams::parse()` returns a `Result` instead of an `Option`: data shorter than its 21 bytes, and a combination operator (HCOMBOP) above 4, which ITU-T T.88 7.4.5.1.1 does not define, are `InvalidData` (HCOMBOP 5 to 7 was read as OR), and so is HMMR 1 with an HTEMPLATE other than 0 or with HENABLESKIP 1, which 7.4.5.1.1 forbids
+- `halftone::PatternDictParams::parse()` returns a `Result` instead of an `Option`: data shorter than its 7 bytes, an HDPW or HDPH of 0 (ITU-T T.88 7.4.4.1.2, 7.4.4.1.3), an HDTEMPLATE other than 0 with HDMMR 1, and a reserved flags bit 3 to 7 set (7.4.4.1.1) are `InvalidData`
 - An extension segment whose Necessary bit is set is an `UnsupportedFeature` error instead of being skipped, as ITU-T T.88 7.4.14 says a decoder that cannot parse its type cannot decode the page; one shorter than its four-byte extension type, or with the Necessary bit set and the Reserved bit clear (7.4.14), is `InvalidData`
 - `text::decode_text_region()` decodes the refinement of a symbol instance marked for it, the strip's closing out-of-band value and the first STRIPT value, and fails with `InvalidData` in the cases above
 

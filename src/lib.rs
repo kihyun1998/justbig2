@@ -91,8 +91,11 @@ pub fn decode(data: &[u8]) -> Result<Vec<Page>> {
 /// would allocate more than `limit` bytes in total for the page bitmap (the
 /// growth of a page of unknown height included), every generic and text
 /// region bitmap, symbol dictionary slots, every symbol bitmap a dictionary
-/// decodes or copies, each refined symbol instance, and the symbol ID (IAID)
-/// context of each text region and refinement/aggregate-coded dictionary.
+/// decodes or copies, each refined symbol instance, the symbol ID (IAID)
+/// context of each text region and refinement/aggregate-coded dictionary,
+/// each pattern dictionary's collective bitmap, pattern slots and patterns,
+/// and each halftone region's bitmap, skip mask, gray-scale bitplanes and
+/// gray-scale values.
 pub fn decode_with_limit(data: &[u8], limit: usize) -> Result<Vec<Page>> {
     decode_all(Decoder::new_with_limit(limit), None, data)
 }

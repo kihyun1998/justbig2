@@ -101,31 +101,53 @@ pub fn decode_generic_region(
     image: &mut Jbig2Image,
     gb_stats: &mut [ArithCx],
 ) -> Result<()> {
-    let &(template, sltp_cx) = TEMPLATES
-        .get(usize::from(params.gb_template))
-        .ok_or_else(|| Jbig2Error::InvalidData("invalid GBTEMPLATE".into()))?;
     if params.gb_template == 0 && params.ext_template {
         return Err(Jbig2Error::UnsupportedFeature(
             "generic region with EXTTEMPLATE (twelve AT pixels)".into(),
         ));
     }
-    if gb_stats.len() < stats_size(params.gb_template) {
+    decode_bitmap(
+        params.gb_template,
+        &params.gbat.map(i16::from),
+        params.tpgdon,
+        None,
+        state,
+        image,
+        gb_stats,
+    )
+}
+
+pub(crate) fn decode_bitmap(
+    gb_template: u8,
+    gbat: &[i16; 8],
+    tpgdon: bool,
+    skip: Option<&Jbig2Image>,
+    state: &mut ArithState,
+    image: &mut Jbig2Image,
+    gb_stats: &mut [ArithCx],
+) -> Result<()> {
+    let &(template, sltp_cx) = TEMPLATES
+        .get(usize::from(gb_template))
+        .ok_or_else(|| Jbig2Error::InvalidData("invalid GBTEMPLATE".into()))?;
+    if gb_stats.len() < stats_size(gb_template) {
         return Err(Jbig2Error::InternalError(
             "fewer generic region contexts than the template needs".into(),
         ));
     }
-    let (runs, count) = runs(template, &params.gbat)?;
+    if skip.is_some_and(|skip| (skip.width, skip.height) != (image.width, image.height)) {
+        return Err(Jbig2Error::InternalError(
+            "SKIP bitmap of another size than the region".into(),
+        ));
+    }
+    let (runs, count) = runs(template, gbat)?;
     let runs = &runs[..count];
-    let keep = runs.iter().fold(0, |keep, run| {
-        keep | ((1 << run.len) - 1) << run.shift & !(1 << run.shift)
-    });
 
     let stride = image.stride as usize;
     let width = image.width as usize;
     let mut ltp = false;
     for y in 0..image.height as usize {
         let row = y * stride;
-        if params.tpgdon {
+        if tpgdon {
             ltp ^= state.decode(&mut gb_stats[sltp_cx])? != 0;
         }
         if ltp {
@@ -142,18 +164,55 @@ pub fn decode_generic_region(
             *tap = Tap::new(run, y, stride, width);
         }
         let data = &mut image.data;
-        match taps[..count] {
-            [a, b] => decode_row(state, gb_stats, data, row, [a, b], keep, width)?,
-            [a, b, c] => decode_row(state, gb_stats, data, row, [a, b, c], keep, width)?,
-            ref taps => decode_row(state, gb_stats, data, row, taps, keep, width)?,
+        match skip {
+            None => decode_taps(state, gb_stats, data, row, &taps[..count], NoSkip, width)?,
+            Some(skip) => {
+                let skip = &skip.data[row..row + stride];
+                decode_taps(state, gb_stats, data, row, &taps[..count], skip, width)?
+            }
         }
     }
     Ok(())
 }
 
+trait Skip: Copy {
+    fn skips(self, x: usize) -> bool;
+}
+
+#[derive(Clone, Copy)]
+struct NoSkip;
+
+impl Skip for NoSkip {
+    fn skips(self, _: usize) -> bool {
+        false
+    }
+}
+
+impl Skip for &[u8] {
+    fn skips(self, x: usize) -> bool {
+        self[x / 8] & 0x80 >> (x % 8) != 0
+    }
+}
+
+fn decode_taps(
+    state: &mut ArithState,
+    gb_stats: &mut [ArithCx],
+    data: &mut [u8],
+    row: usize,
+    taps: &[Tap],
+    skip: impl Skip,
+    width: usize,
+) -> Result<()> {
+    match *taps {
+        [a, b] => decode_row(state, gb_stats, data, row, [a, b], skip, width),
+        [a, b, c] => decode_row(state, gb_stats, data, row, [a, b, c], skip, width),
+        ref taps => decode_row(state, gb_stats, data, row, taps, skip, width),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Pixel {
-    Fixed(i8, i8),
+    Fixed(i16, i16),
     At(usize),
 }
 
@@ -278,10 +337,14 @@ fn decode_row(
     data: &mut [u8],
     row: usize,
     taps: impl AsRef<[Tap]>,
-    keep: u32,
+    skip: impl Skip,
     width: usize,
 ) -> Result<()> {
     let taps = taps.as_ref();
+    let keep = taps.iter().fold(0, |keep, tap| {
+        let run = &tap.run;
+        keep | ((1 << run.len) - 1) << run.shift & !(1 << run.shift)
+    });
     let mut cx = taps.iter().fold(0, |cx, tap| {
         let run = &tap.run;
         (0..run.len).fold(cx, |cx, i| {
@@ -289,7 +352,7 @@ fn decode_row(
         })
     });
     for x in 0..width {
-        if state.decode(&mut gb_stats[cx as usize])? != 0 {
+        if !skip.skips(x) && state.decode(&mut gb_stats[cx as usize])? != 0 {
             data[row + x / 8] |= 0x80 >> (x % 8);
         }
         cx = taps.iter().fold(cx << 1 & keep, |cx, tap| {
@@ -299,7 +362,7 @@ fn decode_row(
     Ok(())
 }
 
-fn runs(template: &[Pixel], gbat: &[i8; 8]) -> Result<([Run; MAX_RUNS], usize)> {
+fn runs(template: &[Pixel], gbat: &[i16; 8]) -> Result<([Run; MAX_RUNS], usize)> {
     let mut runs = [Run::default(); MAX_RUNS];
     let mut count = 0;
     for (i, &pixel) in template.iter().enumerate() {
