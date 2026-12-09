@@ -17,7 +17,7 @@ use crate::text::{self, TextRegionParams};
 
 #[cfg(test)]
 std::thread_local! {
-    pub(crate) static PANIC_ON_DISPATCH: core::cell::Cell<bool> = core::cell::Cell::new(false);
+    pub(crate) static PANIC_ON_DISPATCH: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 /// Decoder state machine states.
@@ -481,8 +481,8 @@ impl Decoder {
         } else {
             let stats_size = generic::stats_size(params.gb_template);
             let mut gb_stats = vec![0u8 as ArithCx; stats_size];
-            let mut as_ = ArithState::new(region_data)?;
-            generic::decode_generic_region(&params, &mut as_, &mut image, &mut gb_stats)?;
+            let mut state = ArithState::new(region_data)?;
+            generic::decode_generic_region(&params, &mut state, &mut image, &mut gb_stats)?;
         }
 
         self.draw_region(page, &image, &rsi, op)
@@ -523,10 +523,10 @@ impl Decoder {
         let mut image = Jbig2Image::try_new(rsi.width, rsi.height, &mut self.budget)?;
 
         if !params.sbhuff {
-            let mut as_ = ArithState::new(region_data)?;
+            let mut state = ArithState::new(region_data)?;
             text::decode_text_region_with_budget(
                 &params,
-                &mut as_,
+                &mut state,
                 &mut image,
                 &dict_refs,
                 sbnumsyms,

@@ -8,10 +8,7 @@ use crate::refinement::RefinementRegionParams;
 use crate::symbol_dict::SymbolDict;
 use crate::text::{decode_text_region, RefCorner, TextRegionParams};
 
-const TEST_STREAM: &[u8] = &[
-    0x84, 0xC7, 0x3B, 0xFC, 0xE1, 0xA1, 0x43, 0x04, 0x02, 0x20, 0x00, 0x00, 0x41, 0x0D, 0xBB, 0x86,
-    0xF4, 0x31, 0x7F, 0xFF, 0x88, 0xFF, 0x37, 0x47, 0x1A, 0xDB, 0x6A, 0xDF, 0xFF, 0xAC, 0x00, 0x00,
-];
+use super::arith::TEST_STREAM;
 
 fn make_dict_with_glyphs() -> SymbolDict {
     let mut dict = SymbolDict::new(4);
@@ -413,10 +410,10 @@ fn decode_huffman_returns_unsupported() {
     let mut params = make_default_params(1);
     params.sbhuff = true;
 
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut image = Jbig2Image::new(8, 8);
 
-    let result = decode_text_region(&params, &mut as_, &mut image, &[&dict], 4);
+    let result = decode_text_region(&params, &mut state, &mut image, &[&dict], 4);
     assert!(matches!(result, Err(Jbig2Error::UnsupportedFeature(_))));
 }
 

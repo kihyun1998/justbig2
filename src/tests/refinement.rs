@@ -8,10 +8,7 @@ use crate::error::{Jbig2Error, Result};
 use crate::image::Jbig2Image;
 use crate::refinement::{decode_refinement_region, refinement_stats_size, RefinementRegionParams};
 
-const TEST_STREAM: &[u8] = &[
-    0x84, 0xC7, 0x3B, 0xFC, 0xE1, 0xA1, 0x43, 0x04, 0x02, 0x20, 0x00, 0x00, 0x41, 0x0D, 0xBB, 0x86,
-    0xF4, 0x31, 0x7F, 0xFF, 0x88, 0xFF, 0x37, 0x47, 0x1A, 0xDB, 0x6A, 0xDF, 0xFF, 0xAC, 0x00, 0x00,
-];
+use super::arith::TEST_STREAM;
 
 fn make_reference(w: u32, h: u32) -> Jbig2Image {
     let mut img = Jbig2Image::new(w, h);
@@ -50,11 +47,11 @@ fn make_params_t1(reference: Jbig2Image) -> RefinementRegionParams {
 fn template0_refine() {
     let reference = make_reference(8, 4);
     let params = make_params_t0(reference);
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut image = Jbig2Image::new(8, 4);
     let mut gr_stats = vec![0u8; refinement_stats_size(0)];
 
-    let result = decode_refinement_region(&params, &mut as_, &mut image, &mut gr_stats);
+    let result = decode_refinement_region(&params, &mut state, &mut image, &mut gr_stats);
     assert!(result.is_ok());
 }
 
@@ -62,11 +59,11 @@ fn template0_refine() {
 fn template1_refine() {
     let reference = make_reference(8, 4);
     let params = make_params_t1(reference);
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut image = Jbig2Image::new(8, 4);
     let mut gr_stats = vec![0u8; refinement_stats_size(1)];
 
-    let result = decode_refinement_region(&params, &mut as_, &mut image, &mut gr_stats);
+    let result = decode_refinement_region(&params, &mut state, &mut image, &mut gr_stats);
     assert!(result.is_ok());
 }
 
@@ -98,11 +95,11 @@ fn with_offset() {
     params.reference_dx = 1;
     params.reference_dy = 1;
 
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut image = Jbig2Image::new(8, 4);
     let mut gr_stats = vec![0u8; refinement_stats_size(1)];
 
-    decode_refinement_region(&params, &mut as_, &mut image, &mut gr_stats).unwrap();
+    decode_refinement_region(&params, &mut state, &mut image, &mut gr_stats).unwrap();
 }
 
 #[test]
@@ -119,11 +116,11 @@ fn tpgron_prediction() {
     let mut params = make_params_t1(reference);
     params.tpgron = true;
 
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut image = Jbig2Image::new(8, 4);
     let mut gr_stats = vec![0u8; refinement_stats_size(1)];
 
-    let result = decode_refinement_region(&params, &mut as_, &mut image, &mut gr_stats);
+    let result = decode_refinement_region(&params, &mut state, &mut image, &mut gr_stats);
     assert!(result.is_ok());
 }
 
@@ -133,11 +130,11 @@ fn tpgron_template0() {
     let mut params = make_params_t0(reference);
     params.tpgron = true;
 
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut image = Jbig2Image::new(8, 4);
     let mut gr_stats = vec![0u8; refinement_stats_size(0)];
 
-    decode_refinement_region(&params, &mut as_, &mut image, &mut gr_stats).unwrap();
+    decode_refinement_region(&params, &mut state, &mut image, &mut gr_stats).unwrap();
 }
 
 #[test]
@@ -147,11 +144,11 @@ fn tpgron_implicit_value_uniform_ref() {
     let mut params = make_params_t1(reference);
     params.tpgron = true;
 
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut image = Jbig2Image::new(8, 4);
     let mut gr_stats = vec![0u8; refinement_stats_size(1)];
 
-    decode_refinement_region(&params, &mut as_, &mut image, &mut gr_stats).unwrap();
+    decode_refinement_region(&params, &mut state, &mut image, &mut gr_stats).unwrap();
 }
 
 fn annex_h1_symbol_dictionary_17() -> (ArithState<'static>, [u8; 4]) {

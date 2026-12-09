@@ -2,23 +2,20 @@ use super::arith::MqEncoder;
 use crate::arith::{ArithCx, ArithState};
 use crate::arith_iaid::ArithIaidCtx;
 
-const TEST_STREAM: &[u8] = &[
-    0x84, 0xC7, 0x3B, 0xFC, 0xE1, 0xA1, 0x43, 0x04, 0x02, 0x20, 0x00, 0x00, 0x41, 0x0D, 0xBB, 0x86,
-    0xF4, 0x31, 0x7F, 0xFF, 0x88, 0xFF, 0x37, 0x47, 0x1A, 0xDB, 0x6A, 0xDF, 0xFF, 0xAC, 0x00, 0x00,
-];
+use super::arith::TEST_STREAM;
 
 #[test]
 fn decode_symbol_id() {
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     // 4-bit symbol code → up to 16 symbols
     let mut ctx = ArithIaidCtx::new(4).unwrap();
 
-    let id = ctx.decode(&mut as_).unwrap();
+    let id = ctx.decode(&mut state).unwrap();
     assert!(id < 16, "symbol ID should be in [0, 16), got {id}");
 
     // Decode more — all should be in range
     for _ in 0..10 {
-        let id = ctx.decode(&mut as_).unwrap();
+        let id = ctx.decode(&mut state).unwrap();
         assert!(id < 16, "symbol ID should be in [0, 16), got {id}");
     }
 }
@@ -42,10 +39,10 @@ fn decode_symbol_id_deterministic() {
 #[test]
 fn codelen_1() {
     // Minimal: 1 bit → 2 symbols (0 or 1)
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut ctx = ArithIaidCtx::new(1).unwrap();
 
-    let id = ctx.decode(&mut as_).unwrap();
+    let id = ctx.decode(&mut state).unwrap();
     assert!(id < 2);
 }
 
@@ -58,9 +55,9 @@ fn codelen_too_large() {
 #[test]
 fn codelen_zero() {
     // 0 bits → 1 symbol (always 0), but context size = 1
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut ctx = ArithIaidCtx::new(0).unwrap();
-    let id = ctx.decode(&mut as_).unwrap();
+    let id = ctx.decode(&mut state).unwrap();
     assert_eq!(id, 0);
 }
 

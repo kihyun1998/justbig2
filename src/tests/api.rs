@@ -11,7 +11,7 @@ fn basic_decode_flow() {
     let pages = decode(data).unwrap();
 
     assert!(
-        pages.len() >= 1,
+        !pages.is_empty(),
         "should have at least 1 page, got {}",
         pages.len()
     );
@@ -19,7 +19,7 @@ fn basic_decode_flow() {
     assert_eq!(page.width, 64);
     assert_eq!(page.height, 56);
     assert_eq!(page.stride, 8); // ceil(64/8) = 8
-    assert!(page.data.len() > 0);
+    assert!(!page.data.is_empty());
 
     // Verify get_pixel works
     let _ = page.get_pixel(0, 0);

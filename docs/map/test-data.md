@@ -47,8 +47,8 @@ crate.
 
 ## `TEST_STREAM` in the unit tests
 
-- `src/tests/arith.rs`, `src/tests/arith_int.rs` and `src/tests/generic.rs`
-  each define `TEST_STREAM`: the 30 bytes of encoded data printed in T.88
+- `src/tests/arith.rs` defines `TEST_STREAM` once, and the other test
+  modules import it (a search for `TEST_STREAM` finds each use): the 30 bytes of encoded data printed in T.88
   (08/2018) Annex H.2, "Test sequence for arithmetic coder" (`84 C7 3B FC …
   FF AC`), followed by `00 00`. Checked on 2026-12-07 against `vendor/t88.pdf`:
   the 30 bytes equal the annex's listing. Decoding them from one context

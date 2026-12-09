@@ -2,20 +2,17 @@ use super::arith::MqEncoder;
 use crate::arith::{ArithCx, ArithState};
 use crate::arith_int::ArithIntCtx;
 
-const TEST_STREAM: &[u8] = &[
-    0x84, 0xC7, 0x3B, 0xFC, 0xE1, 0xA1, 0x43, 0x04, 0x02, 0x20, 0x00, 0x00, 0x41, 0x0D, 0xBB, 0x86,
-    0xF4, 0x31, 0x7F, 0xFF, 0x88, 0xFF, 0x37, 0x47, 0x1A, 0xDB, 0x6A, 0xDF, 0xFF, 0xAC, 0x00, 0x00,
-];
+use super::arith::TEST_STREAM;
 
 #[test]
 fn decode_integers() {
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut ctx = ArithIntCtx::new();
 
     // Decode several integers — should not panic
     let mut values = Vec::new();
     for _ in 0..10 {
-        match ctx.decode(&mut as_) {
+        match ctx.decode(&mut state) {
             Ok(Some(v)) => values.push(v),
             Ok(None) => break, // OOB
             Err(_) => break,
@@ -33,12 +30,12 @@ fn decode_integers() {
 
 #[test]
 fn decode_produces_values_or_oob() {
-    let mut as_ = ArithState::new(TEST_STREAM).unwrap();
+    let mut state = ArithState::new(TEST_STREAM).unwrap();
     let mut ctx = ArithIntCtx::new();
 
     // Each result should be either Some(value) or None (OOB)
     for _ in 0..5 {
-        let result = ctx.decode(&mut as_);
+        let result = ctx.decode(&mut state);
         assert!(result.is_ok());
         // result is Option<i32> — both variants valid
     }

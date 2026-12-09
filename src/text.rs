@@ -157,14 +157,14 @@ impl TextRegionParams {
 /// refuses.
 pub fn decode_text_region(
     params: &TextRegionParams,
-    as_: &mut ArithState,
+    state: &mut ArithState,
     image: &mut Jbig2Image,
     dicts: &[&SymbolDict],
     sbnumsyms: u32,
 ) -> Result<()> {
     decode_text_region_with_budget(
         params,
-        as_,
+        state,
         image,
         dicts,
         sbnumsyms,
@@ -174,7 +174,7 @@ pub fn decode_text_region(
 
 pub(crate) fn decode_text_region_with_budget(
     params: &TextRegionParams,
-    as_: &mut ArithState,
+    state: &mut ArithState,
     image: &mut Jbig2Image,
     dicts: &[&SymbolDict],
     sbnumsyms: u32,
@@ -192,7 +192,7 @@ pub(crate) fn decode_text_region_with_budget(
         }
         concatenated(dicts, id)
     };
-    decode_text(params, as_, image, symbols, &mut contexts, budget)
+    decode_text(params, state, image, symbols, &mut contexts, budget)
 }
 
 pub(crate) fn symbol_code_length(sbnumsyms: u32) -> u8 {
