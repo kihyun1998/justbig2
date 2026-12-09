@@ -478,16 +478,27 @@ fn write_row(row: &mut [u8], changes: &[u32], width: u32) {
 
 /// Decode a generic region using MMR compression.
 pub fn decode_generic_mmr(data: &[u8], image: &mut Jbig2Image) -> Result<usize> {
+    decode_mmr_bitmap(data, image).map(|decoded| decoded.consumed_bytes)
+}
+
+pub(crate) struct MmrDecoded {
+    pub(crate) consumed_bytes: usize,
+    pub(crate) ended_by_eofb: bool,
+}
+
+pub(crate) fn decode_mmr_bitmap(data: &[u8], image: &mut Jbig2Image) -> Result<MmrDecoded> {
     let mut bits = MmrBits::new(data);
     let (width, height) = (image.width, image.height);
     let mut rows = image.data.chunks_mut((image.stride as usize).max(1));
     let mut reference = Vec::new();
     let mut coding = Vec::new();
     let mut rows_done = 0;
+    let mut ended_by_eofb = false;
     while rows_done < height {
         match bits.eofb() {
             Eofb::Present => {
                 bits.skip(EOFB_BITS);
+                ended_by_eofb = true;
                 break;
             }
             Eofb::DataEndsWithin => {
@@ -508,11 +519,15 @@ pub fn decode_generic_mmr(data: &[u8], image: &mut Jbig2Image) -> Result<usize> 
     if rows_done == height {
         if let Eofb::Present = bits.eofb() {
             bits.skip(EOFB_BITS);
+            ended_by_eofb = true;
         }
     } else {
         rows.for_each(|row| row.fill(0));
     }
-    Ok(bits.consumed_bytes())
+    Ok(MmrDecoded {
+        consumed_bytes: bits.consumed_bytes(),
+        ended_by_eofb,
+    })
 }
 
 /// Decode halftone region using MMR (returns consumed bytes).

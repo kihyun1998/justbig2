@@ -47,11 +47,18 @@ How `src/mmr.rs` reads MMR-coded data. It was written in #14 from ITU-T T.88
 ## The end of the data
 
 - The decoder looks for an EOFB before each line and after the last one.
-  Before each line, since an immediate generic region segment of unknown
-  length may hold fewer rows than its region segment information field says
-  (T.88 7.4.6.4): an EOFB there ends the bitmap, and that row and the rows
-  after it are white. After the last line, as the first approach of T.88
-  6.2.6 NOTE 2 does: an EOFB there is consumed.
+  Before each line, an EOFB ends the bitmap, and that row and the rows after
+  it are white. It was put there (#14) because an immediate generic region
+  segment of unknown length may hold fewer rows than its region segment
+  information field says (T.88 7.4.6.4). Since #21 that region's bitmap is
+  as many rows high as its row count (`generic-region-decoding.md`), so the
+  case no longer needs it; an EOFB before a line still ends the bitmap as
+  described. After the last line, as the first approach of T.88 6.2.6 NOTE 2
+  does: an EOFB there is consumed.
+- `decode_mmr_bitmap` says whether an EOFB ended the bitmap, in either
+  place, so that a generic region of unknown data length without one is
+  refused (6.2.6, `generic-region-decoding.md`, *Unknown data length*);
+  `decode_generic_mmr` gives only the consumed bytes.
 - Consuming that EOFB matters to the gray-scale image decoding procedure
   (T.88 C.5): there the EOFB must be present (6.2.6), and each bitplane's
   data starts where the previous one's ends.

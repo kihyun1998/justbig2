@@ -6,6 +6,7 @@ use crate::header::MAGIC;
 use crate::tests::budget::{
     embedded, end_of_page, generic_region, is_invalid_data, page_info, region_info, segment,
 };
+use crate::tests::mmr::{annex_h_segment_data, pack, EOFB};
 use crate::tests::page::page_pixels;
 use crate::tests::segment::make_segment_header;
 
@@ -496,4 +497,271 @@ fn an_extension_shorter_than_its_type_field_is_invalid_data() {
         segment(1, 62, &[], &[0xA0, 0x00, 0x00]),
         end_of_page(2),
     ]));
+}
+
+const UNKNOWN_DATA_LENGTH: u32 = 0xFFFF_FFFF;
+const ANNEX_H_MMR_REGION: u32 = 4;
+const ANNEX_H_ARITHMETIC_REGION: u32 = 11;
+
+const ANNEX_H_MMR_BITS_OF_ALL_ROWS: usize = 204;
+const ANNEX_H_MMR_BITS_OF_THE_FIRST_20_ROWS: usize = 108;
+
+fn annex_h_region_as_published_at_origin(number: u32) -> Vec<u8> {
+    let mut data = annex_h_segment_data(number).to_vec();
+    let region_x_and_y = 8..16;
+    data[region_x_and_y].fill(0);
+    data
+}
+
+fn annex_h_region_at_origin(number: u32) -> Vec<u8> {
+    let data = annex_h_region_as_published_at_origin(number);
+    if number == ANNEX_H_MMR_REGION {
+        ended_by_eofb(&data, ANNEX_H_MMR_BITS_OF_ALL_ROWS)
+    } else {
+        data
+    }
+}
+
+fn ended_by_eofb(region: &[u8], coded_bits: usize) -> Vec<u8> {
+    let header_bytes = 18;
+    let bits: String = region[header_bytes..]
+        .iter()
+        .map(|byte| format!("{byte:08b}"))
+        .collect();
+    let mut data = region[..header_bytes].to_vec();
+    data.extend_from_slice(&pack(&[&bits[..coded_bits], EOFB]));
+    data
+}
+
+fn immediate_generic_region_of_unknown_length(number: u32, data: &[u8]) -> Vec<u8> {
+    let mut region = make_segment_header(number, 38, &[], 1, UNKNOWN_DATA_LENGTH);
+    region.extend_from_slice(data);
+    region
+}
+
+fn ended_by_row_count(data: &[u8], row_count: u32) -> Vec<u8> {
+    let mut data = data.to_vec();
+    if data[17] & 1 == 1 {
+        data.extend_from_slice(&[0x00, 0x00]);
+    } else {
+        assert_eq!(data[data.len() - 2..], [0xFF, 0xAC]);
+    }
+    data.extend_from_slice(&row_count.to_be_bytes());
+    data
+}
+
+fn on_54_by_44_page(region: Vec<u8>) -> [Vec<u8>; 3] {
+    [page_info(54, 44, 0), region, end_of_page(2)]
+}
+
+fn of_known_length(data: &[u8]) -> Vec<u8> {
+    segment(1, 38, &[], data)
+}
+
+fn of_unknown_length(data: &[u8], row_count: u32) -> Vec<u8> {
+    immediate_generic_region_of_unknown_length(1, &ended_by_row_count(data, row_count))
+}
+
+fn decoded_one_byte_per_write(stream: &[u8], mut decoder: Decoder) -> crate::Page {
+    for byte in stream {
+        decoder.write(&[*byte]).unwrap();
+    }
+    decoder.page().unwrap()
+}
+
+#[test]
+fn a_region_of_unknown_length_decodes_as_its_known_length_twin() {
+    for (number, mmr) in [
+        (ANNEX_H_MMR_REGION, true),
+        (ANNEX_H_ARITHMETIC_REGION, false),
+    ] {
+        let data = &annex_h_region_at_origin(number);
+        assert_eq!(data[17] & 1 == 1, mmr);
+        let known = decode_embedded(&embedded(&on_54_by_44_page(of_known_length(data)))).unwrap();
+        assert_eq!(known.len(), 1);
+        let expected = page_pixels(&known[0]);
+        assert!(expected.contains(&1));
+
+        let segments = on_54_by_44_page(of_unknown_length(data, 44));
+        let stream = embedded(&segments);
+        let whole = decode_embedded(&stream).unwrap();
+        let byte_by_byte = decoded_one_byte_per_write(&stream, Decoder::new_embedded());
+        let mut with_end_of_file = segments.to_vec();
+        with_end_of_file.push(end_of_file(3));
+        let random_access =
+            decoded_one_byte_per_write(&file_of(0x00, 1, &with_end_of_file), Decoder::new());
+
+        assert_eq!(whole.len(), 1, "region {number}");
+        for page in [&whole[0], &byte_by_byte, &random_access] {
+            assert_eq!((page.width, page.height), (54, 44), "region {number}");
+            assert_eq!(page_pixels(page), expected, "region {number}");
+        }
+    }
+}
+
+#[test]
+fn a_region_of_unknown_length_holds_the_rows_its_row_count_gives() {
+    let row_count = 20;
+    for number in [ANNEX_H_MMR_REGION, ANNEX_H_ARITHMETIC_REGION] {
+        let data = &annex_h_region_at_origin(number);
+        let all_rows =
+            decode_embedded(&embedded(&on_54_by_44_page(of_known_length(data)))).unwrap();
+        let all_rows = page_pixels(&all_rows[0]);
+        let first_rows = if number == ANNEX_H_MMR_REGION {
+            ended_by_eofb(
+                &annex_h_region_as_published_at_origin(number),
+                ANNEX_H_MMR_BITS_OF_THE_FIRST_20_ROWS,
+            )
+        } else {
+            data.to_vec()
+        };
+        let stream = embedded(&on_54_by_44_page(of_unknown_length(&first_rows, row_count)));
+        let pages = decode_embedded(&stream).unwrap();
+        let byte_by_byte = decoded_one_byte_per_write(&stream, Decoder::new_embedded());
+
+        let split = 54 * row_count as usize;
+        assert!(all_rows[split..].contains(&1), "region {number}");
+        for page in [&pages[0], &byte_by_byte] {
+            let pixels = page_pixels(page);
+            assert_eq!(pixels[..split], all_rows[..split], "region {number}");
+            assert!(!pixels[split..].contains(&1), "region {number}");
+        }
+    }
+}
+
+#[test]
+fn a_row_count_above_the_region_height_is_invalid_data() {
+    for number in [ANNEX_H_MMR_REGION, ANNEX_H_ARITHMETIC_REGION] {
+        let data = &annex_h_region_at_origin(number);
+        assert!(
+            is_invalid_data(&on_54_by_44_page(of_unknown_length(data, 45))),
+            "region {number}"
+        );
+    }
+}
+
+#[test]
+fn an_end_sequence_in_the_adaptive_template_bytes_does_not_end_the_data() {
+    let mut data = annex_h_region_at_origin(ANNEX_H_ARITHMETIC_REGION);
+    let gbatx1_at = 18;
+    data[gbatx1_at..gbatx1_at + 2].copy_from_slice(&[0xFF, 0xAC]);
+    let known = decode_embedded(&embedded(&on_54_by_44_page(of_known_length(&data)))).unwrap();
+    let unknown = decode_embedded(&embedded(&on_54_by_44_page(of_unknown_length(&data, 44))));
+    assert_eq!(
+        unknown.map(|pages| page_pixels(&pages[0])),
+        Ok(page_pixels(&known[0]))
+    );
+}
+
+#[test]
+fn an_unknown_data_length_on_another_segment_type_is_invalid_data() {
+    let immediate_lossless_generic_region = 39;
+    for (seg_type, data) in [
+        (
+            immediate_lossless_generic_region,
+            ended_by_row_count(&annex_h_region_at_origin(ANNEX_H_ARITHMETIC_REGION), 44),
+        ),
+        (49, vec![]),
+        (0, vec![0; 18]),
+    ] {
+        let mut segment = make_segment_header(1, seg_type, &[], 1, UNKNOWN_DATA_LENGTH);
+        segment.extend_from_slice(&data);
+        assert!(
+            is_invalid_data(&[page_info(54, 44, 0), segment, end_of_page(2)]),
+            "type {seg_type}"
+        );
+    }
+    let mut page_information = page_info(54, 44, 0);
+    page_information[7..11].copy_from_slice(&UNKNOWN_DATA_LENGTH.to_be_bytes());
+    assert!(is_invalid_data(&[page_information, end_of_page(1)]));
+}
+
+#[test]
+fn regions_of_unknown_length_one_after_another_each_end_at_their_own_end_sequence() {
+    let longer_first = [ANNEX_H_MMR_REGION, ANNEX_H_ARITHMETIC_REGION];
+    let regions = longer_first.map(annex_h_region_at_origin);
+    assert!(regions[0].len() > regions[1].len());
+    let known = decode_embedded(&embedded(&[
+        page_info(54, 44, 0),
+        of_known_length(&regions[0]),
+        of_known_length(&regions[1]),
+        end_of_page(3),
+    ]))
+    .unwrap();
+    let stream = embedded(&[
+        page_info(54, 44, 0),
+        of_unknown_length(&regions[0], 44),
+        of_unknown_length(&regions[1], 44),
+        end_of_page(3),
+    ]);
+    let whole = decode_embedded(&stream).unwrap();
+    let byte_by_byte = decoded_one_byte_per_write(&stream, Decoder::new_embedded());
+    for page in [&whole[0], &byte_by_byte] {
+        assert_eq!(page_pixels(page), page_pixels(&known[0]));
+    }
+}
+
+#[test]
+fn arithmetic_data_of_only_its_end_marker_decodes_as_its_known_length_twin() {
+    let template_0 = 0x00;
+    let mut data = region_info(9, 2, 0, 0);
+    data.push(template_0);
+    data.extend_from_slice(&[3, 0xFF, 0xFD, 0xFF, 2, 0xFE, 0xFE, 0xFE]);
+    data.extend_from_slice(&[0xFF, 0xAC]);
+    let on_page =
+        |region| decode_embedded(&embedded(&[page_info(9, 2, 0), region, end_of_page(2)]));
+    let known = on_page(of_known_length(&data)).unwrap();
+    assert!(page_pixels(&known[0]).contains(&1));
+    assert_eq!(
+        on_page(of_unknown_length(&data, 2)).map(|pages| page_pixels(&pages[0])),
+        Ok(page_pixels(&known[0]))
+    );
+    assert_eq!(
+        on_page(of_unknown_length(&data, 0)).map(|pages| page_pixels(&pages[0])),
+        Ok(vec![0; 18])
+    );
+}
+
+#[test]
+fn an_mmr_region_of_unknown_length_without_an_eofb_is_invalid_data() {
+    let (horizontal, white_0, black_9) = ("001", "00110101", "000100");
+    let mmr = 0x01;
+    let mut row_of_black = region_info(9, 1, 0, 0);
+    row_of_black.push(mmr);
+    let row_of_black_with_eofb = [
+        row_of_black.clone(),
+        pack(&[horizontal, white_0, black_9, EOFB]),
+    ]
+    .concat();
+    row_of_black.extend_from_slice(&pack(&[horizontal, white_0, black_9]));
+    let on_page =
+        |region| decode_embedded(&embedded(&[page_info(9, 1, 0), region, end_of_page(2)]));
+
+    assert_eq!(
+        on_page(of_unknown_length(&row_of_black_with_eofb, 1)).map(|pages| page_pixels(&pages[0])),
+        Ok(vec![1; 9])
+    );
+    let mut one_row_of_two = region_info(9, 2, 0, 0);
+    one_row_of_two.push(mmr);
+    one_row_of_two.extend_from_slice(&pack(&[horizontal, white_0, black_9, EOFB]));
+    assert_eq!(
+        decode_embedded(&embedded(&[
+            page_info(9, 2, 0),
+            of_unknown_length(&one_row_of_two, 2),
+            end_of_page(2),
+        ]))
+        .map(|pages| page_pixels(&pages[0])),
+        Ok([[1; 9], [0; 9]].concat())
+    );
+    assert_eq!(row_of_black.last(), Some(&0x00));
+    assert!(matches!(
+        on_page(of_unknown_length(&row_of_black, 1)),
+        Err(Jbig2Error::InvalidData(_))
+    ));
+    let annex_h_without_eofb = annex_h_region_as_published_at_origin(ANNEX_H_MMR_REGION);
+    assert_ne!(annex_h_without_eofb.last(), Some(&0x00));
+    assert!(is_invalid_data(&on_54_by_44_page(of_unknown_length(
+        &annex_h_without_eofb,
+        44
+    ))));
 }

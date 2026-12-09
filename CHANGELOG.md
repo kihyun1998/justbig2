@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `text::decode_text_region()` decodes the refinement of a symbol instance marked for it, the strip's closing out-of-band value and the first STRIPT value, and fails with `InvalidData` in the cases above
 
 ### Fixed
+- An immediate generic region segment with a data length of `0xFFFFFFFF` is read to its end sequence and row count, as ITU-T T.88 7.2.7 says, and its bitmap holds the rows the row count gives (7.4.6.4); it took every byte buffered when the segment was read, so a stream that follows T.88 decoded to `Ok` with no page, and the result depended on how the input was split across `Decoder::write()` calls. A row count above the region's height, an MMR-coded one without the EOFB T.88 6.2.6 requires there, and a data length of `0xFFFFFFFF` on any other segment type, are an `InvalidData` error
 - A segment header with the long form of the referred-to segment count reads ceil((count + 1) / 8) retention bytes, as T.88 7.2.4 gives; it read one byte too few for every count but 7, 15, 23 and so on (where count + 1 is a multiple of 8), shifting the referred-to numbers, page association and data length. The short form's counts 5 and 6, which 7.2.4 does not allow, are an `InvalidData` error
 - The row stride no longer overflows for widths above `u32::MAX - 7`
 - Text regions and symbol dictionaries borrow the symbol dictionaries they refer to instead of copying one per reference, so a segment that names the same dictionary many times no longer multiplies its memory

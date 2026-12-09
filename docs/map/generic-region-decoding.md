@@ -75,6 +75,58 @@ read from pages 28 to 32 of the PDF rendered with `pypdfium2`.
   caller of that kind needs the check to move to
   where the AT flags of 7.4.6.3 are read, and a wider `gbat`.
 
+## Unknown data length
+
+How `src/decoder.rs` reads an immediate generic region segment (type 38)
+whose data length is `0xFFFFFFFF`, from T.88 7.2.7 and the paragraph after
+Table 37 in 7.4.6.4 (#21).
+
+- The data part ends at the first end sequence after the AT flags, followed
+  by a four-byte row count: `0xFF 0xAC` when MMR (bit 0 of the flags, the
+  18th byte) is 0, `0x00 0x00` when it is 1. 7.2.7 says the sequence "can
+  occur anywhere after that eighteenth byte"; the scan starts after the AT
+  flags (7.4.6.1), which come right after that byte, since an end sequence
+  cannot start inside them and AT values may spell one: GBATX1 = -1,
+  GBATY1 = -84 is `0xFF 0xAC` and lies where Figure 7 allows
+  (`an_end_sequence_in_the_adaptive_template_bytes_does_not_end_the_data`).
+- The decoder waits for more input until the end sequence and the four bytes
+  after it are buffered. It keeps where the scan stopped, so input written
+  one byte at a time is scanned once, not once per `write`. A stream that
+  ends without the end sequence gives no page and no error, as any segment
+  whose data has not all arrived does (`page-composition.md`).
+- The region bitmap is as many rows high as the row count says. A row count
+  above the region segment information's height is `InvalidData` (7.4.6.4:
+  "must be no greater").
+- The arithmetic decoder gets the data from the AT flags up to the row
+  count, `0xFF 0xAC` included: 7.4.6.4's NOTE has that sequence "at the end
+  of arithmetically-coded data", and E.2.10 lets the coded data be trimmed
+  down to it, so data of `0xFF 0xAC` alone decodes as its known-length twin
+  (`arithmetic_data_of_only_its_end_marker_decodes_as_its_known_length_twin`).
+  The MMR decoder gets the data up to `0x00 0x00`, which T.88 does not count
+  as MMR data; with an EOFB before it (below) the decoder never reads it.
+- An MMR region of unknown data length must end with an EOFB, before a row
+  or after the last one (6.2.6: "In these cases, EOFB must be present"); one
+  without is `InvalidData`. 7.4.6.4's NOTE, that `0x00 0x00` cannot occur in
+  MMR data, holds only with the EOFB: MMR data without one whose last code
+  word ends in zeros can end in a `0x00` byte, and that byte with the first
+  end byte is the first `0x00 0x00`. A probe (2026-12-09) with the 9-pixel
+  row `H`, white 0, black 9, which packs to `0x26 0xA2 0x00`, and a row count
+  of 1 decoded to `Ok` with no page before the EOFB was required, and is
+  `InvalidData` now
+  (`an_mmr_region_of_unknown_length_without_an_eofb_is_invalid_data`).
+- A data length of `0xFFFFFFFF` on any other segment type, the immediate
+  lossless generic region (type 39) included, is `InvalidData` where the
+  segment header is parsed: 7.2.7 names only "Immediate generic region".
+- Checked against the Annex H.1 regions (segments 4, MMR, and 11,
+  arithmetic) moved to the page's origin and given an unknown length.
+  Segment 4's data has no EOFB: its 204 coded bits end in the last byte's
+  four padding zeros, so the tests give it one after bit 204, and for 20
+  rows after bit 108, where the decoder ends row 20. Each region decodes
+  to the page its known-length twin gives, fed whole, one byte per `write`
+  and in the random-access organisation, and with a row count of 20 to its
+  first 20 rows (`src/tests/decoder.rs`). No stream in
+  `vendor/t88-conformance/` has an unknown data length.
+
 ## What it does not decode
 
 - EXTTEMPLATE (flags bit 4), which makes template 0 use twelve AT pixels
@@ -85,7 +137,7 @@ read from pages 28 to 32 of the PDF rendered with `pypdfium2`.
   bit a meaning only for template 0; with templates 1 to 3 it changes
   nothing. `codeStreamTest1_TT7` sets it.
 - `use_skip` and `mmr`: there is no SKIP bitmap in the interface, and MMR
-  data goes to `mmr::decode_generic_mmr`.
+  data goes to `mmr::decode_mmr_bitmap` (`mmr-decoding.md`).
 
 ## Checked against
 

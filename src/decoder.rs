@@ -11,7 +11,7 @@ use crate::header::{FileHeader, Organization};
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::mmr;
 use crate::page::{Page, PageState, UNKNOWN_HEIGHT};
-use crate::segment::{RegionSegmentInfo, SegmentHeader, SegmentType};
+use crate::segment::{RegionSegmentInfo, SegmentHeader, SegmentType, UNKNOWN_DATA_LENGTH};
 use crate::symbol_dict::{self, SymbolDict};
 use crate::text::{self, TextRegionParams};
 
@@ -58,6 +58,7 @@ pub struct Decoder {
     pub(crate) file_header: Option<FileHeader>,
     pub(crate) global_segments: Vec<StoredSegment>,
     pub(crate) budget: Budget,
+    pub(crate) end_scanned_to: usize,
 }
 
 impl Default for Decoder {
@@ -102,6 +103,7 @@ impl Decoder {
             file_header: None,
             global_segments: Vec::new(),
             budget,
+            end_scanned_to: 0,
         }
     }
 
@@ -246,12 +248,16 @@ impl Decoder {
             return Ok(true);
         };
         let length = match segment.header.data_length {
-            0xFFFF_FFFF => self.buf.len(),
+            UNKNOWN_DATA_LENGTH => match self.scan_for_end_sequence() {
+                Some(length) => length,
+                None => return Ok(false),
+            },
             length => length as usize,
         };
         if self.buf.len() < length {
             return Ok(false);
         }
+        self.end_scanned_to = 0;
         self.segments[self.segment_index].data = self.buf.drain(..length).collect();
         let index = self.segment_index;
         self.segment_index += 1;
@@ -260,6 +266,30 @@ impl Decoder {
             self.state = DecoderState::SequentialHeader;
         }
         Ok(true)
+    }
+
+    fn scan_for_end_sequence(&mut self) -> Option<usize> {
+        let (params, at_flags) = GenericRegionParams::parse(*self.buf.get(17)?);
+        let end_sequence = if params.mmr {
+            [0x00, 0x00]
+        } else {
+            [0xFF, 0xAC]
+        };
+        let from = self.end_scanned_to.max(18 + at_flags);
+        let found = self
+            .buf
+            .get(from..)
+            .and_then(|rest| rest.windows(2).position(|pair| pair == end_sequence));
+        match found {
+            Some(at) => {
+                self.end_scanned_to = from + at;
+                Some(self.end_scanned_to + END_BYTES)
+            }
+            None => {
+                self.end_scanned_to = from.max(self.buf.len().saturating_sub(1));
+                None
+            }
+        }
     }
 
     fn dispatch_segment(&mut self, seg_idx: usize) -> Result<()> {
@@ -472,12 +502,41 @@ impl Decoder {
             ));
         }
         params.set_gbat(&data[18..offset]);
-        let region_data = &data[offset..];
+        let unknown_length = self.segments[seg_idx].header.data_length == UNKNOWN_DATA_LENGTH;
+        let (region_data, height) = if unknown_length {
+            let after_coded = if params.mmr {
+                END_BYTES
+            } else {
+                ROW_COUNT_BYTES
+            };
+            let Some(coded_length) = (data.len() - offset).checked_sub(after_coded) else {
+                return Err(Jbig2Error::InvalidData(
+                    "generic region segment too short".into(),
+                ));
+            };
+            let coded = &data[offset..offset + coded_length];
+            let row_count = &data[data.len() - ROW_COUNT_BYTES..];
+            let row_count =
+                u32::from_be_bytes([row_count[0], row_count[1], row_count[2], row_count[3]]);
+            if row_count > rsi.height {
+                return Err(Jbig2Error::InvalidData(
+                    "row count above the generic region's height".into(),
+                ));
+            }
+            (coded, row_count)
+        } else {
+            (&data[offset..], rsi.height)
+        };
 
-        let mut image = Jbig2Image::try_new(rsi.width, rsi.height, &mut self.budget)?;
+        let mut image = Jbig2Image::try_new(rsi.width, height, &mut self.budget)?;
 
         if params.mmr {
-            mmr::decode_generic_mmr(region_data, &mut image)?;
+            let decoded = mmr::decode_mmr_bitmap(region_data, &mut image)?;
+            if unknown_length && !decoded.ended_by_eofb {
+                return Err(Jbig2Error::InvalidData(
+                    "MMR generic region of unknown data length without an EOFB".into(),
+                ));
+            }
         } else {
             let stats_size = generic::stats_size(params.gb_template);
             let mut gb_stats = vec![0u8 as ArithCx; stats_size];
@@ -537,6 +596,10 @@ impl Decoder {
         self.draw_region(page, &image, &rsi, op)
     }
 }
+
+const END_SEQUENCE_BYTES: usize = 2;
+const ROW_COUNT_BYTES: usize = 4;
+const END_BYTES: usize = END_SEQUENCE_BYTES + ROW_COUNT_BYTES;
 
 fn referred_symbol_dicts<'a>(
     segments: &'a [StoredSegment],

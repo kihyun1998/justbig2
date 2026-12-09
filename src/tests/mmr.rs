@@ -154,7 +154,7 @@ const VL1: &str = "010";
 const VL2: &str = "000010";
 const VL3: &str = "0000010";
 const UNCOMPRESSED_MODE_EXTENSION: &str = "0000001111";
-const EOFB: &str = "000000000001000000000001";
+pub(super) const EOFB: &str = "000000000001000000000001";
 
 const WHITE_0: &str = "00110101";
 const WHITE_2: &str = "0111";

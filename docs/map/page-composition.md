@@ -34,9 +34,10 @@ rule is the maintainer's (#18).
   7.4.11 makes end of file the last segment of all.
 - A stream that ends without an end of page gives no page for it and no error:
   `write` cannot tell the end of the input from data still to come.
-- A segment data length of `0xFFFFFFFF` (7.2.7) takes every byte buffered when
-  the segment is read, so the result depends on how the input is split across
-  `write` calls; 7.2.7 finds the end by scanning for the end sequence.
+- A segment data length of `0xFFFFFFFF` (7.2.7) is read to the end sequence
+  and row count of an immediate generic region, in either organisation and
+  whatever the split across `write` calls, and is `InvalidData` on any other
+  segment type (`generic-region-decoding.md`, *Unknown data length*).
 
 ## After an error
 

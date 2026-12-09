@@ -35,6 +35,10 @@ crate.
   the crate's file and segment header parsers, decodes each generic region
   straight from its data, and compares the two bitmaps
   (`mmr-decoding.md`).
+- `src/tests/decoder.rs` moves segments 4 (MMR) and 11 (arithmetic) to the
+  page's origin, gives them an unknown data length and compares each with
+  its known-length twin; segment 4 is given the EOFB it lacks
+  (`generic-region-decoding.md`, *Unknown data length*).
 - `src/tests/generic.rs` takes the generic regions and the segments that
   decode generic region bitmaps through the same `annex_h_segment_data`
   (which segments, and what they decode to: `generic-region-decoding.md`).

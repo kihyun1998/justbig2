@@ -75,9 +75,12 @@ pub struct SegmentHeader {
     pub referred_to_segments: Vec<u32>,
     /// Page association.
     pub page_association: u32,
-    /// Data length (may be 0xFFFFFFFF for unknown).
+    /// Data length, or 0xFFFFFFFF on an immediate generic region whose data
+    /// part ends at its end sequence and row count (T.88 7.2.7).
     pub data_length: u32,
 }
+
+pub(crate) const UNKNOWN_DATA_LENGTH: u32 = 0xFFFF_FFFF;
 
 impl SegmentHeader {
     /// Parse a segment header from data. Returns header and bytes consumed.
@@ -175,6 +178,13 @@ impl SegmentHeader {
             data[offset + 3],
         ]);
         offset += 4;
+        if data_length == UNKNOWN_DATA_LENGTH
+            && seg_type != Some(SegmentType::ImmediateGenericRegion)
+        {
+            return Err(Jbig2Error::InvalidData(
+                "unknown data length on a segment other than an immediate generic region".into(),
+            ));
+        }
 
         Ok(Some((
             SegmentHeader {
