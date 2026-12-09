@@ -464,7 +464,7 @@ fn referring_segment(number: u32, seg_type: u8, refers_to: u8, times: u32, data:
     buf.extend_from_slice(&number.to_be_bytes());
     buf.push(seg_type);
     buf.extend_from_slice(&(0xE000_0000 | times).to_be_bytes());
-    buf.extend(core::iter::repeat(0u8).take(((times + 1) / 8) as usize));
+    buf.extend(core::iter::repeat(0u8).take((times as usize + 1).div_ceil(8)));
     buf.extend(core::iter::repeat(refers_to).take(times as usize));
     buf.push(1);
     buf.extend_from_slice(&(data.len() as u32).to_be_bytes());

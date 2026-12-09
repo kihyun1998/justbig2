@@ -105,9 +105,14 @@ impl SegmentHeader {
             }
             let long_val = u32::from_be_bytes([data[5], data[6], data[7], data[8]]);
             let count = long_val & 0x1FFFFFFF;
-            (count, 5 + 4 + ((count + 1) / 8) as usize)
+            (count, 5 + 4 + (count as usize + 1).div_ceil(8))
         } else {
             let count = (rtscarf >> 5) as u32;
+            if count > 4 {
+                return Err(Jbig2Error::InvalidData(
+                    "referred-to segment count of 5 or 6 in the short form".into(),
+                ));
+            }
             (count, 5 + 1)
         };
 

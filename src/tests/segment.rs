@@ -117,3 +117,46 @@ fn parse_region_segment_info() {
     assert_eq!(info.y, 20);
     assert_eq!(info.op, 0);
 }
+
+fn long_form_header(referred: &[u8]) -> Vec<u8> {
+    let mut buf = 20u32.to_be_bytes().to_vec();
+    buf.push(48);
+    let count = referred.len() as u32;
+    buf.extend_from_slice(&(0xE000_0000 | count).to_be_bytes());
+    buf.extend(core::iter::repeat(0).take((referred.len() + 1).div_ceil(8)));
+    buf.extend_from_slice(referred);
+    buf.push(1);
+    buf.extend_from_slice(&19u32.to_be_bytes());
+    buf
+}
+
+#[test]
+fn long_form_retain_flags_take_whole_bytes() {
+    for count in [5usize, 6, 7, 8, 15, 16] {
+        let referred: Vec<u8> = (1..=count as u8).collect();
+        let data = long_form_header(&referred);
+        let (hdr, consumed) = SegmentHeader::parse(&data).unwrap().unwrap();
+        assert_eq!(consumed, data.len(), "{count} referred-to segments");
+        assert_eq!(
+            hdr.referred_to_segments,
+            referred.iter().map(|&n| u32::from(n)).collect::<Vec<_>>()
+        );
+        assert_eq!(hdr.page_association, 1);
+        assert_eq!(hdr.data_length, 19);
+    }
+}
+
+#[test]
+fn short_form_counts_five_and_six_are_invalid_data() {
+    for count in [5u8, 6] {
+        let mut data = make_segment_header(20, 48, &[], 1, 19);
+        data[5] = count << 5;
+        assert!(
+            matches!(
+                SegmentHeader::parse(&data),
+                Err(crate::error::Jbig2Error::InvalidData(_))
+            ),
+            "count {count}"
+        );
+    }
+}

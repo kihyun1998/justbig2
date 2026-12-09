@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `text::decode_text_region()` decodes the refinement of a symbol instance marked for it, the strip's closing out-of-band value and the first STRIPT value, and fails with `InvalidData` in the cases above
 
 ### Fixed
+- A segment header with the long form of the referred-to segment count reads ceil((count + 1) / 8) retention bytes, as T.88 7.2.4 gives; it read one byte too few for every count but 7, 15, 23 and so on (where count + 1 is a multiple of 8), shifting the referred-to numbers, page association and data length. The short form's counts 5 and 6, which 7.2.4 does not allow, are an `InvalidData` error
 - The row stride no longer overflows for widths above `u32::MAX - 7`
 - Text regions and symbol dictionaries borrow the symbol dictionaries they refer to instead of copying one per reference, so a segment that names the same dictionary many times no longer multiplies its memory
 - A symbol count summed over a segment's referred-to dictionaries that passes `u32::MAX` is an `InvalidData` error instead of an overflow
