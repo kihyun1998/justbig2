@@ -16,16 +16,13 @@ crate.
   byte. The one row left out is H.1's format illustration
   (`0023: 01 23 45 67 89 AB CD EF`), which is not part of the datastream.
 - jbig2dec carries a copy of the same bytes; it is not the source.
-- The size and black-pixel checks look at page 1, whose text region (segment 3) is Huffman-coded
-  (SBHUFF = 1); the decoder leaves a Huffman text region blank (README,
-  "Limitations"). Read from the segment headers on 2026-12-07. So those
-  tests check the page size, that some pixel is black, that decoding twice or
-  under a sufficient limit gives the same pixels, and that feeding it one byte
-  at a time gives a page.
-- `annex_h1_page_2_is_figure_h1` in `src/tests/api.rs` compares the whole of
-  page 2 with Figure H.1, built as H.1 17) says from Figures H.5, H.6 and
-  H.11; `annex_h1_page_1_carries_the_halftone_region_of_figure_h11` compares
-  page 1's halftone region.
+- The size and black-pixel checks look at page 1: its size, that some pixel is
+  black, that decoding twice or under a sufficient limit gives the same
+  pixels, and that feeding it one byte at a time gives a page.
+- `annex_h1_pages_1_and_2_are_figure_h1` in `src/tests/api.rs` compares the
+  whole of pages 1 and 2 with Figure H.1, built as H.1 17) says from Figures
+  H.5, H.6 and H.11. H.1 says the two pages are identical; page 1's text
+  region (segment 3) is Huffman-coded and page 2's arithmetic-coded.
 - `FIGURE_H11` in `src/tests/halftone.rs` holds Figure H.11, an image in the
   PDF, from two sources that agree pixel for pixel (2026-12-09): the figure
   on the PDF's page 142 (index 153) rendered with `pypdfium2` and read cell
@@ -36,8 +33,9 @@ crate.
 - `codeStreamTest1_TT1.jb2` is not the same bytes as this fixture: the two
   differ at offsets 0x9B and 0x9C, `11 00` there against `01 10` here and in
   H.1 39) i), the symbol ID Huffman decoding table of page 1's text region
-  (`cmp`, 2026-12-09). Its BMPs still check the halftone regions, which do not
-  depend on those bytes.
+  (`cmp`, 2026-12-09). H.1 39) i) and j) walk the fixture's bytes, and the
+  fixture, not that stream, decodes to its three BMPs (2026-12-22, #23;
+  `symbol-dictionary-decoding.md`).
 - `annex_h1_pages_2_and_3_carry_the_text_region_of_figure_h5` in
   `src/tests/api.rs` compares page 3, and the text region's place on page
   2, with Figure H.5 built from the figures Annex H.1 39) xxi) names

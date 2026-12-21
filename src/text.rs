@@ -10,6 +10,7 @@ use crate::arith_iaid::ArithIaidCtx;
 use crate::arith_int::ArithIntCtx;
 use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
+use crate::huffman::{self, HuffmanState, HuffmanTable, PrefixCodes};
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::refinement::{self, Refinement};
 use crate::symbol_dict::SymbolDict;
@@ -57,6 +58,10 @@ impl TextRegionParams {
     /// Parse text region flags from segment data at the given offset (after region info).
     /// Returns (params, bytes consumed).
     pub fn parse(data: &[u8]) -> Option<(Self, usize)> {
+        Self::parse_with_flags(data).map(|(params, _, offset)| (params, offset))
+    }
+
+    pub(crate) fn parse_with_flags(data: &[u8]) -> Option<(Self, u16, usize)> {
         if data.len() < 2 {
             return None;
         }
@@ -87,18 +92,15 @@ impl TextRegionParams {
 
         let mut offset = 2;
 
-        // If huffman, skip huffman flags (2 bytes)
+        let mut huffman_flags = 0;
         if sbhuff {
-            if data.len() < offset + 2 {
-                return None;
-            }
-            // TODO: parse huffman table selections
+            let field = data.get(offset..offset + 2)?;
+            huffman_flags = u16::from_be_bytes([field[0], field[1]]);
             offset += 2;
         }
 
-        // If arithmetic + refinement + template 0, read SBRAT (4 bytes)
         let mut sbrat = [0i8; 4];
-        if !sbhuff && sbrefine && sbrtemplate == 0 {
+        if sbrefine && sbrtemplate == 0 {
             if data.len() < offset + 4 {
                 return None;
             }
@@ -135,6 +137,7 @@ impl TextRegionParams {
                 sbrtemplate,
                 sbrat,
             },
+            huffman_flags,
             offset,
         ))
     }
@@ -147,8 +150,10 @@ impl TextRegionParams {
 /// arithmetic context starts at zero (7.4.3.2 step 3).
 ///
 /// Fails with [`Jbig2Error::UnsupportedFeature`] when `params.sbhuff` is
-/// set, and with [`Jbig2Error::InvalidData`] where the data is not a text
-/// region T.88 6.4 can decode: an out-of-band value where a number is
+/// set, since a Huffman-coded region has no arithmetic decoder state to read
+/// from ([`Decoder`](crate::Decoder) decodes one from its segment), and
+/// with [`Jbig2Error::InvalidData`] where the data is not a text region
+/// T.88 6.4 can decode: an out-of-band value where a number is
 /// coded, a symbol ID that names no symbol of SBSYMS (an empty slot of a
 /// dictionary included), more symbol instances than SBNUMINSTANCES, a
 /// negative CURT (Table 11 makes it unsigned), a refinement indicator other
@@ -182,17 +187,88 @@ pub(crate) fn decode_text_region_with_budget(
 ) -> Result<()> {
     if params.sbhuff {
         return Err(Jbig2Error::UnsupportedFeature(
-            "huffman text region decoding".into(),
+            "huffman-coded text region from an arithmetic decoder state".into(),
         ));
     }
-    let mut contexts = TextContexts::new(symbol_code_length(sbnumsyms), budget)?;
-    let symbols = |id: u32| {
-        if id >= sbnumsyms {
-            return None;
-        }
-        concatenated(dicts, id)
+    let contexts = &mut TextContexts::new(symbol_code_length(sbnumsyms), budget)?;
+    let mut coding = ArithmeticText { state, contexts };
+    let symbols = |id| symbol(dicts, sbnumsyms, id);
+    decode_text(params, &mut coding, image, symbols, budget)
+}
+
+pub(crate) fn decode_huffman_text_region(
+    params: &TextRegionParams,
+    huffman_flags: u16,
+    data: &[u8],
+    image: &mut Jbig2Image,
+    dicts: &[&SymbolDict],
+    sbnumsyms: u32,
+    budget: &mut Budget,
+) -> Result<()> {
+    let tables = TextTables::select(huffman_flags, params.sbrefine)?;
+    let mut reader = HuffmanState::new(data);
+    let code_lengths = symbol_id_code_lengths(&mut reader, sbnumsyms, budget)?;
+    let mut coding = HuffmanText {
+        reader,
+        tables,
+        symbol_ids: PrefixCodes::assign_with_budget(code_lengths.iter().copied(), budget)?,
+        gr: Vec::new(),
     };
-    decode_text(params, state, image, symbols, &mut contexts, budget)
+    let symbols = |id| symbol(dicts, sbnumsyms, id);
+    decode_text(params, &mut coding, image, symbols, budget)
+}
+
+const RUNCODES: usize = 35;
+
+pub(crate) fn symbol_id_code_lengths(
+    reader: &mut HuffmanState,
+    sbnumsyms: u32,
+    budget: &mut Budget,
+) -> Result<Vec<u8>> {
+    let runcode_lengths = [(); RUNCODES].map(|()| reader.get_bits(4) as u8);
+    let runcodes = PrefixCodes::assign(runcode_lengths.iter().copied())?;
+    budget.charge_slots::<u8>(sbnumsyms, "symbol ID code lengths overflow")?;
+    let n = sbnumsyms as usize;
+    let mut lengths: Vec<u8> = Vec::with_capacity(n);
+    while lengths.len() < n {
+        let (length, run) = match reader.get_code(&runcodes)? {
+            32 => {
+                let previous = lengths.last().copied().ok_or_else(|| {
+                    Jbig2Error::InvalidData("symbol ID code length repeated before any".into())
+                })?;
+                (previous, reader.get_bits(2) + 3)
+            }
+            33 => (0, reader.get_bits(3) + 3),
+            34 => (0, reader.get_bits(7) + 11),
+            length => (length as u8, 1),
+        };
+        within_data(reader)?;
+        let end = lengths.len() + run as usize;
+        if end > n {
+            return Err(Jbig2Error::InvalidData(
+                "more symbol ID code lengths than SBNUMSYMS".into(),
+            ));
+        }
+        lengths.resize(end, length);
+    }
+    reader.align();
+    Ok(lengths)
+}
+
+const PAST_END: &str = "huffman-coded text region past the end of its data";
+
+fn within_data(reader: &HuffmanState) -> Result<()> {
+    if reader.past_end() {
+        return Err(Jbig2Error::InvalidData(PAST_END.into()));
+    }
+    Ok(())
+}
+
+fn symbol<'a>(dicts: &[&'a SymbolDict], sbnumsyms: u32, id: u32) -> Option<&'a Jbig2Image> {
+    if id >= sbnumsyms {
+        return None;
+    }
+    concatenated(dicts, id)
 }
 
 pub(crate) fn symbol_code_length(sbnumsyms: u32) -> u8 {
@@ -244,12 +320,16 @@ impl TextContexts {
     }
 
     pub(crate) fn gr(&mut self, template: u8) -> &mut [ArithCx] {
-        let size = refinement::refinement_stats_size(template);
-        if self.gr.len() < size {
-            self.gr = vec![0; size];
-        }
-        &mut self.gr
+        refinement_contexts(&mut self.gr, template)
     }
+}
+
+fn refinement_contexts(gr: &mut Vec<ArithCx>, template: u8) -> &mut [ArithCx] {
+    let size = refinement::refinement_stats_size(template);
+    if gr.len() < size {
+        *gr = vec![0; size];
+    }
+    gr
 }
 
 pub(crate) fn number(decoder: &mut ArithIntCtx, state: &mut ArithState, what: &str) -> Result<i32> {
@@ -258,12 +338,182 @@ pub(crate) fn number(decoder: &mut ArithIntCtx, state: &mut ArithState, what: &s
         .ok_or_else(|| Jbig2Error::InvalidData(alloc::format!("out-of-band value for {what}")))
 }
 
+pub(crate) struct RefinementDeltas {
+    width: i32,
+    height: i32,
+    x: i32,
+    y: i32,
+}
+
+pub(crate) trait TextCoding {
+    fn delta_t(&mut self) -> Result<i32>;
+    fn first_s(&mut self) -> Result<i32>;
+    fn delta_s(&mut self) -> Result<Option<i32>>;
+    fn cur_t(&mut self, logsbstrips: u8) -> Result<i32>;
+    fn symbol_id(&mut self) -> Result<u32>;
+    fn refinement_indicator(&mut self) -> Result<i32>;
+    fn refinement_deltas(&mut self) -> Result<RefinementDeltas>;
+    fn refine(&mut self, reference: &Refinement, bitmap: &mut Jbig2Image) -> Result<()>;
+}
+
+pub(crate) struct ArithmeticText<'a, 'd> {
+    pub(crate) state: &'a mut ArithState<'d>,
+    pub(crate) contexts: &'a mut TextContexts,
+}
+
+impl TextCoding for ArithmeticText<'_, '_> {
+    fn delta_t(&mut self) -> Result<i32> {
+        number(&mut self.contexts.iadt, self.state, "strip delta T")
+    }
+
+    fn first_s(&mut self) -> Result<i32> {
+        number(&mut self.contexts.iafs, self.state, "first S")
+    }
+
+    fn delta_s(&mut self) -> Result<Option<i32>> {
+        self.contexts.iads.decode(self.state)
+    }
+
+    fn cur_t(&mut self, _logsbstrips: u8) -> Result<i32> {
+        number(&mut self.contexts.iait, self.state, "symbol instance T")
+    }
+
+    fn symbol_id(&mut self) -> Result<u32> {
+        self.contexts.iaid.decode(self.state)
+    }
+
+    fn refinement_indicator(&mut self) -> Result<i32> {
+        number(&mut self.contexts.iari, self.state, "refinement indicator")
+    }
+
+    fn refinement_deltas(&mut self) -> Result<RefinementDeltas> {
+        let (state, contexts) = (&mut *self.state, &mut *self.contexts);
+        Ok(RefinementDeltas {
+            width: number(&mut contexts.iardw, state, "refinement delta width")?,
+            height: number(&mut contexts.iardh, state, "refinement delta height")?,
+            x: number(&mut contexts.iardx, state, "refinement X offset")?,
+            y: number(&mut contexts.iardy, state, "refinement Y offset")?,
+        })
+    }
+
+    fn refine(&mut self, reference: &Refinement, bitmap: &mut Jbig2Image) -> Result<()> {
+        let gr = self.contexts.gr(reference.template);
+        refinement::decode_refinement(reference, self.state, bitmap, gr)
+    }
+}
+
+struct TextTables {
+    fs: HuffmanTable,
+    ds: HuffmanTable,
+    dt: HuffmanTable,
+    rdw: HuffmanTable,
+    rdh: HuffmanTable,
+    rdx: HuffmanTable,
+    rdy: HuffmanTable,
+    rsize: HuffmanTable,
+}
+
+impl TextTables {
+    fn select(flags: u16, sbrefine: bool) -> Result<Self> {
+        let refinement_selections = 0x7FC0;
+        if !sbrefine && flags & refinement_selections != 0 {
+            return Err(Jbig2Error::InvalidData(
+                "refinement Huffman table selected with SBREFINE 0".into(),
+            ));
+        }
+        if flags >> 14 & 1 != 0 {
+            return Err(huffman::user_supplied("SBHUFFRSIZE"));
+        }
+        let select = |shift: u32, standard: &[usize], field: &str| {
+            huffman::select_table(flags >> shift & 3, standard, field)
+        };
+        Ok(TextTables {
+            fs: select(0, &[5, 6], "SBHUFFFS")?,
+            ds: select(2, &[7, 8, 9], "SBHUFFDS")?,
+            dt: select(4, &[10, 11, 12], "SBHUFFDT")?,
+            rdw: select(6, &[13, 14], "SBHUFFRDW")?,
+            rdh: select(8, &[13, 14], "SBHUFFRDH")?,
+            rdx: select(10, &[13, 14], "SBHUFFRDX")?,
+            rdy: select(12, &[13, 14], "SBHUFFRDY")?,
+            rsize: huffman::build_standard_table(0)?,
+        })
+    }
+}
+
+struct HuffmanText<'d> {
+    reader: HuffmanState<'d>,
+    tables: TextTables,
+    symbol_ids: PrefixCodes,
+    gr: Vec<ArithCx>,
+}
+
+fn number_within_data(reader: &mut HuffmanState, table: &HuffmanTable, what: &str) -> Result<i32> {
+    let value = reader.get_number(table, what)?;
+    within_data(reader)?;
+    Ok(value)
+}
+
+impl TextCoding for HuffmanText<'_> {
+    fn delta_t(&mut self) -> Result<i32> {
+        number_within_data(&mut self.reader, &self.tables.dt, "strip delta T")
+    }
+
+    fn first_s(&mut self) -> Result<i32> {
+        number_within_data(&mut self.reader, &self.tables.fs, "first S")
+    }
+
+    fn delta_s(&mut self) -> Result<Option<i32>> {
+        let (value, oob) = self.reader.get(&self.tables.ds)?;
+        within_data(&self.reader)?;
+        Ok((!oob).then_some(value))
+    }
+
+    fn cur_t(&mut self, logsbstrips: u8) -> Result<i32> {
+        Ok(self.reader.get_bits_within(logsbstrips, PAST_END)? as i32)
+    }
+
+    fn symbol_id(&mut self) -> Result<u32> {
+        let id = self.reader.get_code(&self.symbol_ids)?;
+        within_data(&self.reader)?;
+        Ok(id as u32)
+    }
+
+    fn refinement_indicator(&mut self) -> Result<i32> {
+        Ok(self.reader.get_bits_within(1, PAST_END)? as i32)
+    }
+
+    fn refinement_deltas(&mut self) -> Result<RefinementDeltas> {
+        let (reader, tables) = (&mut self.reader, &self.tables);
+        Ok(RefinementDeltas {
+            width: number_within_data(reader, &tables.rdw, "refinement delta width")?,
+            height: number_within_data(reader, &tables.rdh, "refinement delta height")?,
+            x: number_within_data(reader, &tables.rdx, "refinement X offset")?,
+            y: number_within_data(reader, &tables.rdy, "refinement Y offset")?,
+        })
+    }
+
+    fn refine(&mut self, reference: &Refinement, bitmap: &mut Jbig2Image) -> Result<()> {
+        let what = "refinement bitmap data size";
+        let size = number_within_data(&mut self.reader, &self.tables.rsize, what)?;
+        let data = usize::try_from(size)
+            .ok()
+            .and_then(|size| self.reader.take_bytes(size))
+            .ok_or_else(|| {
+                Jbig2Error::InvalidData("refinement bitmap past the end of the data".into())
+            })?;
+        if data.is_empty() && bitmap.data.is_empty() {
+            return Ok(());
+        }
+        let gr = refinement_contexts(&mut self.gr, reference.template);
+        refinement::decode_refinement(reference, &mut ArithState::new(data)?, bitmap, gr)
+    }
+}
+
 pub(crate) fn decode_text<'s>(
     params: &TextRegionParams,
-    state: &mut ArithState,
+    coding: &mut impl TextCoding,
     image: &mut Jbig2Image,
     symbols: impl Fn(u32) -> Option<&'s Jbig2Image>,
-    contexts: &mut TextContexts,
     budget: &mut Budget,
 ) -> Result<()> {
     image.clear(u8::from(params.sbdefpixel));
@@ -276,20 +526,20 @@ pub(crate) fn decode_text<'s>(
         RefCorner::BottomLeft | RefCorner::BottomRight
     );
     let strips = i128::from(params.sbstrips);
-    let mut stript = -i128::from(number(&mut contexts.iadt, state, "initial STRIPT")?) * strips;
+    let mut stript = -i128::from(coding.delta_t()?) * strips;
     let mut firsts: i128 = 0;
     let mut instances: u32 = 0;
     while instances != params.sbnuminstances {
-        stript += i128::from(number(&mut contexts.iadt, state, "strip delta T")?) * strips;
+        stript += i128::from(coding.delta_t()?) * strips;
         let mut curs = 0;
         let mut first = true;
         loop {
             if first {
-                firsts += i128::from(number(&mut contexts.iafs, state, "first S")?);
+                firsts += i128::from(coding.first_s()?);
                 curs = firsts;
                 first = false;
             } else {
-                match contexts.iads.decode(state)? {
+                match coding.delta_s()? {
                     Some(ids) => curs += i128::from(ids) + i128::from(params.sbdsoffset),
                     None => break,
                 }
@@ -302,7 +552,7 @@ pub(crate) fn decode_text<'s>(
             let curt = if params.sbstrips == 1 {
                 0
             } else {
-                number(&mut contexts.iait, state, "symbol instance T")?
+                coding.cur_t(params.logsbstrips)?
             };
             if curt < 0 {
                 return Err(Jbig2Error::InvalidData(
@@ -310,12 +560,12 @@ pub(crate) fn decode_text<'s>(
                 ));
             }
             let ti = stript + i128::from(curt);
-            let id = contexts.iaid.decode(state)?;
+            let id = coding.symbol_id()?;
             let symbol = symbols(id).ok_or_else(|| {
                 Jbig2Error::InvalidData("symbol ID names no symbol of the text region".into())
             })?;
             let refine = params.sbrefine
-                && match number(&mut contexts.iari, state, "refinement indicator")? {
+                && match coding.refinement_indicator()? {
                     0 => false,
                     1 => true,
                     _ => {
@@ -326,7 +576,7 @@ pub(crate) fn decode_text<'s>(
                 };
             let refined;
             let bitmap = if refine {
-                refined = refine_instance(params, state, symbol, contexts, budget)?;
+                refined = refine_instance(params, coding, symbol, budget)?;
                 &refined
             } else {
                 symbol
@@ -359,31 +609,26 @@ pub(crate) fn decode_text<'s>(
 
 fn refine_instance(
     params: &TextRegionParams,
-    state: &mut ArithState,
+    coding: &mut impl TextCoding,
     symbol: &Jbig2Image,
-    contexts: &mut TextContexts,
     budget: &mut Budget,
 ) -> Result<Jbig2Image> {
-    let rdw = number(&mut contexts.iardw, state, "refinement delta width")?;
-    let rdh = number(&mut contexts.iardh, state, "refinement delta height")?;
-    let rdx = number(&mut contexts.iardx, state, "refinement X offset")?;
-    let rdy = number(&mut contexts.iardy, state, "refinement Y offset")?;
+    let deltas = coding.refinement_deltas()?;
     let what = "refined symbol instance";
     let mut bitmap = Jbig2Image::try_new(
-        size(symbol.width, rdw, what)?,
-        size(symbol.height, rdh, what)?,
+        size(symbol.width, deltas.width, what)?,
+        size(symbol.height, deltas.height, what)?,
         budget,
     )?;
     let reference = Refinement {
         template: params.sbrtemplate,
         bitmap: symbol,
-        dx: i64::from(rdw).div_euclid(2) + i64::from(rdx),
-        dy: i64::from(rdh).div_euclid(2) + i64::from(rdy),
+        dx: i64::from(deltas.width).div_euclid(2) + i64::from(deltas.x),
+        dy: i64::from(deltas.height).div_euclid(2) + i64::from(deltas.y),
         tpgron: false,
         grat: params.sbrat,
     };
-    let gr = contexts.gr(params.sbrtemplate);
-    refinement::decode_refinement(&reference, state, &mut bitmap, gr)?;
+    coding.refine(&reference, &mut bitmap)?;
     Ok(bitmap)
 }
 

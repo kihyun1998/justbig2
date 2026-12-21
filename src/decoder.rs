@@ -625,14 +625,24 @@ impl Decoder {
         let referred = &self.segments[seg_idx].header.referred_to_segments;
         let dict_refs = referred_symbol_dicts(&self.segments, &self.global_segments, referred);
 
-        let (params, offset) = TextRegionParams::parse(&data[17..])
+        let (params, huffman_flags, offset) = TextRegionParams::parse_with_flags(&data[17..])
             .ok_or_else(|| Jbig2Error::InvalidData("text region segment too short".into()))?;
         let region_data = &data[17 + offset..];
         let sbnumsyms = symbol_dict::total_symbols(&dict_refs)?;
 
         let mut image = Jbig2Image::try_new(rsi.width, rsi.height, &mut self.budget)?;
 
-        if !params.sbhuff {
+        if params.sbhuff {
+            text::decode_huffman_text_region(
+                &params,
+                huffman_flags,
+                region_data,
+                &mut image,
+                &dict_refs,
+                sbnumsyms,
+                &mut self.budget,
+            )?;
+        } else {
             let mut state = ArithState::new(region_data)?;
             text::decode_text_region_with_budget(
                 &params,

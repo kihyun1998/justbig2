@@ -271,7 +271,7 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 
 - 8개 허프만 테이블 (FS/DS/DT/RDW/RDH/RDX/RDY/RSIZE)
 
-**테스트:** `tests::text::decode_huffman_returns_unsupported`
+**테스트:** `tests::text::each_table_selection_reads_the_codes_annex_b_prints_for_that_table`, `refined_huffman_instances_share_contexts_and_start_on_byte_boundaries`, `the_symbol_id_table_example_of_7_4_3_1_7_gives_the_code_lengths_it_states`, `tests::api::annex_h1_pages_1_and_2_are_figure_h1`
 
 ### Step 9.4 — 텍스트 리파인먼트
 

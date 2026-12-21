@@ -162,7 +162,7 @@ Table 37 in 7.4.6.4 (#21).
   (2026-12-08): `F01_200_TT10` (template 0) matches its BMP. In
   `codeStreamTest1_TT2` to `_TT5` (templates 0 and 1) every pixel off the
   BMP is one the BMP has black and the decode white, 83 in each: the text
-  region, which the decoder leaves blank.
+  region, which the decoder left blank then (before #19).
 - No external stream has template 2 with TPGDON 1, or template 1 or 3 with
   TPGDON 1. Those are checked against the test encoder in
   `src/tests/generic.rs`, which gathers each template from strings drawn

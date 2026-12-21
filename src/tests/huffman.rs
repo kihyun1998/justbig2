@@ -6,14 +6,14 @@ use crate::huffman::*;
 #[test]
 fn build_standard_table_a() {
     let table = build_standard_table(0).unwrap(); // Table A
-    assert_eq!(table.lenmax, 3);
+    assert_eq!(table.codes.lenmax, 3);
 }
 
 #[test]
 fn build_with_oob() {
     // Table B has HTOOB=true
     let table = build_standard_table(1).unwrap();
-    assert_eq!(table.lenmax, 6);
+    assert_eq!(table.codes.lenmax, 6);
 }
 
 #[test]

@@ -105,7 +105,11 @@ fn figure_h5() -> Vec<String> {
     rows(&region)
 }
 
-fn page_rows(page: &Page, (left, top): (u32, u32), (width, height): (u32, u32)) -> Vec<String> {
+pub(super) fn page_rows(
+    page: &Page,
+    (left, top): (u32, u32),
+    (width, height): (u32, u32),
+) -> Vec<String> {
     (top..top + height)
         .map(|y| {
             (left..left + width)
@@ -125,7 +129,7 @@ fn annex_h1_pages_2_and_3_carry_the_text_region_of_figure_h5() {
 }
 
 #[test]
-fn annex_h1_page_2_is_figure_h1() {
+fn annex_h1_pages_1_and_2_are_figure_h1() {
     let pages = decode(include_bytes!("../../tests/fixtures/annex-h.jbig2")).unwrap();
     let mut figure_h1 = Jbig2Image::new(64, 56);
     for (region, x, y) in [
@@ -135,11 +139,12 @@ fn annex_h1_page_2_is_figure_h1() {
     ] {
         figure_h1.compose(&region, x, y, ComposeOp::Or).unwrap();
     }
-    assert_eq!(page_rows(&pages[1], (0, 0), (64, 56)), rows(&figure_h1));
-}
-
-#[test]
-fn annex_h1_page_1_carries_the_halftone_region_of_figure_h11() {
-    let pages = decode(include_bytes!("../../tests/fixtures/annex-h.jbig2")).unwrap();
-    assert_eq!(page_rows(&pages[0], (16, 15), (32, 36)), FIGURE_H11);
+    for (number, page) in [(1, &pages[0]), (2, &pages[1])] {
+        assert_eq!((page.width, page.height), (64, 56));
+        assert_eq!(
+            page_rows(page, (0, 0), (64, 56)),
+            rows(&figure_h1),
+            "page {number}"
+        );
+    }
 }

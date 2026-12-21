@@ -2,13 +2,23 @@ use super::generic::rows;
 use super::refinement::image;
 use super::symbol_dict::Coder;
 use crate::arith::ArithState;
+use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
+use crate::huffman::HuffmanState;
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::refinement::RefinementRegionParams;
 use crate::symbol_dict::SymbolDict;
-use crate::text::{decode_text_region, RefCorner, TextRegionParams};
+use crate::text::{
+    decode_text_region, decode_text_region_with_budget, symbol_id_code_lengths, RefCorner,
+    TextRegionParams,
+};
 
-use super::arith::TEST_STREAM;
+use super::api::page_rows;
+use super::arith::{MqEncoder, TEST_STREAM};
+use super::budget::{embedded, end_of_page, is_invalid_data, page_info, region_info, segment};
+use super::mmr::pack;
+use super::symbol_dict::{segment_data, template_0, TEMPLATE_0_AT};
+use crate::{decode_embedded, decode_embedded_with_limit};
 
 fn make_dict_with_glyphs() -> SymbolDict {
     let mut dict = SymbolDict::new(4);
@@ -419,9 +429,6 @@ fn decode_huffman_returns_unsupported() {
 
 #[test]
 fn the_iaid_context_and_each_refined_bitmap_are_charged() {
-    use crate::budget::Budget;
-    use crate::text::decode_text_region_with_budget;
-
     let dict = symbols_a_and_b();
     let mut coder = Coder::new(1);
     coder.int("IADT", Some(0)).int("IADT", Some(0));
@@ -458,5 +465,476 @@ fn the_iaid_context_and_each_refined_bitmap_are_charged() {
     assert_eq!(
         limit - budget.remaining().unwrap(),
         iaid_of_2_symbols + refined_5x3
+    );
+}
+
+// --- Huffman-coded text regions, through the decoder ---
+
+const HUFFMAN_TOP_LEFT: u16 = 0x0011;
+const REFINE: u16 = 0x0002;
+const TEMPLATE_1: u16 = 0x8000;
+
+const STRIPT_MINUS_1: &str = "0";
+const DELTA_T_1: &str = "0";
+const FIRST_S_3: &str = "000000011";
+const DELTA_S_1: &str = "001";
+const END_OF_STRIP: &str = "01";
+const ID_A: &str = "0";
+const ID_B: &str = "1";
+
+fn dictionary_of(symbols: &[Jbig2Image]) -> Vec<u8> {
+    let mut coder = Coder::new(0);
+    let mut height = 0;
+    for symbol in symbols {
+        coder.int("IADH", Some(symbol.height as i32 - height));
+        coder.int("IADW", Some(symbol.width as i32));
+        coder.generic(&template_0(), symbol).int("IADW", None);
+        height = symbol.height as i32;
+    }
+    let n = symbols.len() as u32;
+    coder.int("IAEX", Some(0)).int("IAEX", Some(n as i32));
+    segment(
+        1,
+        0,
+        &[],
+        &segment_data(0, &TEMPLATE_0_AT, n, n, &coder.finish()),
+    )
+}
+
+fn symbol_id_table(runcode_lengths: &[(usize, u8)], runcodes: &[&str]) -> Vec<u8> {
+    let mut lengths = [0u8; 35];
+    for &(runcode, length) in runcode_lengths {
+        lengths[runcode] = length;
+    }
+    let lengths: String = lengths.iter().map(|l| format!("{l:04b}")).collect();
+    pack(&[&[lengths.as_str()][..], runcodes].concat())
+}
+
+fn every_symbol_of_length_1(n: usize) -> Vec<u8> {
+    symbol_id_table(&[(1, 1)], &vec!["0"; n])
+}
+
+fn huffman_region(
+    flags: u16,
+    huffman_flags: u16,
+    sbrat: &[i8],
+    instances: u32,
+    parts: &[&[u8]],
+) -> Vec<u8> {
+    let mut data = region_info(16, 12, 0, 0);
+    data.extend_from_slice(&flags.to_be_bytes());
+    data.extend_from_slice(&huffman_flags.to_be_bytes());
+    data.extend(sbrat.iter().map(|&at| at as u8));
+    data.extend_from_slice(&instances.to_be_bytes());
+    data.extend_from_slice(&parts.concat());
+    data
+}
+
+fn page_with(symbols: &[Jbig2Image], region: &[u8]) -> [Vec<u8>; 4] {
+    [
+        page_info(16, 12, 0),
+        dictionary_of(symbols),
+        segment(2, 6, &[1], region),
+        end_of_page(3),
+    ]
+}
+
+fn drawn_by_the_decoder(symbols: &[Jbig2Image], region: &[u8]) -> Result<Vec<String>> {
+    decode_embedded(&embedded(&page_with(symbols, region)))
+        .map(|pages| page_rows(&pages[0], (0, 0), (16, 12)))
+}
+
+fn a_and_b() -> [Jbig2Image; 2] {
+    [image(&SYMBOL_A), image(&SYMBOL_B)]
+}
+
+fn a_then_b_region(flags: u16, huffman_flags: u16) -> Vec<u8> {
+    let text = pack(&[
+        STRIPT_MINUS_1,
+        DELTA_T_1,
+        FIRST_S_3,
+        ID_A,
+        DELTA_S_1,
+        ID_B,
+        END_OF_STRIP,
+    ]);
+    huffman_region(
+        flags,
+        huffman_flags,
+        &[],
+        2,
+        &[&every_symbol_of_length_1(2), &text],
+    )
+}
+
+#[test]
+fn a_huffman_region_of_one_symbol_reads_its_one_line_symbol_id_table() {
+    let a = image(&SYMBOL_A);
+    let text = pack(&[
+        STRIPT_MINUS_1,
+        DELTA_T_1,
+        FIRST_S_3,
+        ID_A,
+        DELTA_S_1,
+        ID_A,
+        END_OF_STRIP,
+    ]);
+    let table = every_symbol_of_length_1(1);
+    let region = huffman_region(HUFFMAN_TOP_LEFT, 0, &[], 2, &[&table, &text]);
+    assert_eq!(
+        drawn_by_the_decoder(core::slice::from_ref(&a), &region),
+        Ok(drawn(&make_default_params(2), &[(&a, 3, 0), (&a, 6, 0)]))
+    );
+}
+
+#[test]
+fn each_table_selection_reads_the_codes_annex_b_prints_for_that_table() {
+    let (fs, ds, dt) = (0, 2, 4);
+    let cases = [
+        ("B.6, B.8, B.11", 0, ["101", FIRST_S_3, DELTA_S_1, "01"], 2),
+        ("B.7", 1 << fs, ["101", "101100011", DELTA_S_1, "01"], 2),
+        ("B.9", 1 << ds, ["101", FIRST_S_3, "0110", "00"], 2),
+        ("B.10", 2 << ds, ["101", FIRST_S_3, "0011", "10"], 2),
+        ("B.12", 1 << dt, ["10", FIRST_S_3, DELTA_S_1, "01"], 1),
+        ("B.13", 2 << dt, ["101000", FIRST_S_3, DELTA_S_1, "01"], 6),
+    ];
+    let [a, b] = a_and_b();
+    for (tables, huffman_flags, [delta_t, first_s, delta_s, oob], y) in cases {
+        let text = pack(&[STRIPT_MINUS_1, delta_t, first_s, ID_A, delta_s, ID_B, oob]);
+        let table = every_symbol_of_length_1(2);
+        let region = huffman_region(HUFFMAN_TOP_LEFT, huffman_flags, &[], 2, &[&table, &text]);
+        assert_eq!(
+            drawn_by_the_decoder(&a_and_b(), &region),
+            Ok(drawn(&make_default_params(2), &[(&a, 3, y), (&b, 6, y)])),
+            "{tables}"
+        );
+    }
+}
+
+struct Refined {
+    deltas: [i32; 4],
+    bitmap: Jbig2Image,
+}
+
+fn two_refinements_of_b() -> [Refined; 2] {
+    [
+        Refined {
+            deltas: [1, -1, 0, 1],
+            bitmap: image(&["##.", "#.#", ".##"]),
+        },
+        Refined {
+            deltas: [-1, 1, 1, -1],
+            bitmap: image(&["#", ".", "#", "#", "."]),
+        },
+    ]
+}
+
+fn refined_region(
+    flags: u16,
+    sbrat: [i8; 4],
+    huffman_flags: u16,
+    codes: [[&str; 4]; 2],
+) -> Vec<u8> {
+    let b = image(&SYMBOL_B);
+    let template = (flags >> 15) as u8;
+    let mut contexts = vec![0; crate::refinement::refinement_stats_size(template)];
+    let mut parts = vec![every_symbol_of_length_1(2)];
+    let mut before = vec![STRIPT_MINUS_1, DELTA_T_1, FIRST_S_3, ID_A, "0", DELTA_S_1];
+    for (Refined { deltas, bitmap }, codes) in two_refinements_of_b().iter().zip(codes) {
+        let [rdw, rdh, rdx, rdy] = *deltas;
+        let mut encoder = MqEncoder::new();
+        super::refinement::encode_into(
+            &mut encoder,
+            &mut contexts,
+            &RefinementRegionParams {
+                gr_template: template,
+                reference: b.clone(),
+                reference_dx: rdw.div_euclid(2) + rdx,
+                reference_dy: rdh.div_euclid(2) + rdy,
+                tpgron: false,
+                grat: sbrat,
+            },
+            bitmap,
+        );
+        let coded = encoder.flush();
+        assert!(coded.len() < 16);
+        let size = format!("0{:04b}", coded.len());
+        before.extend([ID_B, "1"]);
+        before.extend(codes);
+        before.push(&size);
+        parts.push(pack(&before));
+        parts.push(coded);
+        before = vec![DELTA_S_1];
+    }
+    parts.push(pack(&[END_OF_STRIP]));
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    let sbrat = if template == 0 { &sbrat[..] } else { &[] };
+    huffman_region(flags, huffman_flags, sbrat, 3, &parts)
+}
+
+const TABLE_B14_CODES: [[&str; 4]; 2] = [["110", "101", "0", "110"], ["101", "110", "110", "101"]];
+
+fn a_then_two_refinements_of_b() -> Vec<String> {
+    let a = image(&SYMBOL_A);
+    let [first, second] = two_refinements_of_b();
+    drawn(
+        &make_default_params(3),
+        &[(&a, 3, 0), (&first.bitmap, 6, 0), (&second.bitmap, 9, 0)],
+    )
+}
+
+#[test]
+fn refined_huffman_instances_share_contexts_and_start_on_byte_boundaries() {
+    for (flags, sbrat) in [
+        (HUFFMAN_TOP_LEFT | REFINE, [-1, -1, -1, -1]),
+        (HUFFMAN_TOP_LEFT | REFINE, [-2, -1, 1, 1]),
+        (HUFFMAN_TOP_LEFT | REFINE | TEMPLATE_1, [0; 4]),
+    ] {
+        let region = refined_region(flags, sbrat, 0, TABLE_B14_CODES);
+        assert_eq!(
+            drawn_by_the_decoder(&a_and_b(), &region),
+            Ok(a_then_two_refinements_of_b()),
+            "flags {flags:#06x}, SBRAT {sbrat:?}"
+        );
+    }
+}
+
+#[test]
+fn each_refinement_delta_reads_table_b15_where_its_selection_is_1() {
+    let table_b15 = [["101", "100", "0", "101"], ["100", "101", "101", "100"]];
+    let flags = HUFFMAN_TOP_LEFT | REFINE;
+    let sbrat = [-1; 4];
+    for delta in 0..4 {
+        let mut codes = TABLE_B14_CODES;
+        for (codes, b15) in codes.iter_mut().zip(table_b15) {
+            codes[delta] = b15[delta];
+        }
+        let region = refined_region(flags, sbrat, 1 << (6 + 2 * delta), codes);
+        assert_eq!(
+            drawn_by_the_decoder(&a_and_b(), &region),
+            Ok(a_then_two_refinements_of_b()),
+            "delta {delta}"
+        );
+    }
+}
+
+#[test]
+fn a_user_supplied_huffman_table_is_unsupported() {
+    let user_tables = [3, 3 << 2, 3 << 4, 3 << 6, 3 << 8, 3 << 10, 3 << 12, 1 << 14];
+    for huffman_flags in user_tables {
+        let region = refined_region(
+            HUFFMAN_TOP_LEFT | REFINE,
+            [-1; 4],
+            huffman_flags,
+            TABLE_B14_CODES,
+        );
+        let result = drawn_by_the_decoder(&a_and_b(), &region);
+        assert!(
+            matches!(result, Err(Jbig2Error::UnsupportedFeature(_))),
+            "{huffman_flags:#06x}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refined_bitmap_of_no_pixels_may_have_no_data() {
+    let a = image(&SYMBOL_A);
+    let region = |deltas: [&str; 2], size: &str, data: &[u8]| {
+        let [rdw, rdh] = deltas;
+        let before = [STRIPT_MINUS_1, DELTA_T_1, FIRST_S_3, ID_B, "1", rdw, rdh];
+        let before = pack(&[&before[..], &["0", "0", size]].concat());
+        let after = pack(&[DELTA_S_1, ID_A, "0", END_OF_STRIP]);
+        let table = every_symbol_of_length_1(2);
+        let rdh_from_b15 = 1 << 8;
+        huffman_region(
+            HUFFMAN_TOP_LEFT | REFINE | TEMPLATE_1,
+            rdh_from_b15,
+            &[],
+            2,
+            &[&table, &before, data, &after],
+        )
+    };
+    let (no_columns, no_rows, same_size) = (["100", "0"], ["0", "111000"], ["0", "0"]);
+    let (size_0, size_2) = ("00000", "00010");
+    for (deltas, x) in [(no_columns, 3), (no_rows, 5)] {
+        let expected = Ok(drawn(&make_default_params(1), &[(&a, x, 0)]));
+        for (size, data) in [(size_2, &[0xFF, 0xAC][..]), (size_0, &[])] {
+            assert_eq!(
+                drawn_by_the_decoder(&a_and_b(), &region(deltas, size, data)),
+                expected,
+                "{deltas:?}, {} bytes",
+                data.len()
+            );
+        }
+    }
+    assert!(is_invalid_data(&page_with(
+        &a_and_b(),
+        &region(same_size, size_0, &[])
+    )));
+}
+
+#[test]
+fn a_huffman_table_selection_t88_does_not_permit_is_invalid_data() {
+    for huffman_flags in [2, 2 << 6, 2 << 8, 2 << 10, 2 << 12] {
+        let region = refined_region(
+            HUFFMAN_TOP_LEFT | REFINE,
+            [-1; 4],
+            huffman_flags,
+            TABLE_B14_CODES,
+        );
+        assert!(
+            is_invalid_data(&page_with(&a_and_b(), &region)),
+            "{huffman_flags:#06x}"
+        );
+    }
+    assert!(!is_invalid_data(&page_with(
+        &a_and_b(),
+        &a_then_b_region(HUFFMAN_TOP_LEFT, 0)
+    )));
+    for without_sbrefine in [1 << 6, 3 << 8, 1 << 10, 1 << 12, 1 << 14] {
+        let region = a_then_b_region(HUFFMAN_TOP_LEFT, without_sbrefine);
+        assert!(
+            is_invalid_data(&page_with(&a_and_b(), &region)),
+            "SBREFINE 0, {without_sbrefine:#06x}"
+        );
+    }
+}
+
+#[test]
+fn huffman_region_data_cut_at_any_byte_is_invalid_data() {
+    let plain = a_then_b_region(HUFFMAN_TOP_LEFT, 0);
+    let refined = refined_region(HUFFMAN_TOP_LEFT | REFINE, [-1; 4], 0, TABLE_B14_CODES);
+    for region in [plain, refined] {
+        assert!(drawn_by_the_decoder(&a_and_b(), &region).is_ok());
+        for end in 0..region.len() {
+            assert!(
+                is_invalid_data(&page_with(&a_and_b(), &region[..end])),
+                "{end} of {} bytes",
+                region.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_huffman_region_of_the_most_instances_ends_with_its_data() {
+    let mut region = a_then_b_region(HUFFMAN_TOP_LEFT, 0);
+    let sbnuminstances_at = 17 + 4;
+    region[sbnuminstances_at..sbnuminstances_at + 4].copy_from_slice(&[0xFF; 4]);
+    assert!(is_invalid_data(&page_with(&a_and_b(), &region)));
+}
+
+#[test]
+fn the_symbol_id_table_example_of_7_4_3_1_7_gives_the_code_lengths_it_states() {
+    let bytes = [
+        0x50, 0x03, 0x35, 0x32, 0x53, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x35, 0x0F, 0x8B, 0x30, 0x9E, 0xB8, 0x5F, 0x1D, 0xD2, 0x83, 0x00,
+    ];
+    let mut reader = HuffmanState::new(&bytes);
+    let lengths = symbol_id_code_lengths(&mut reader, 32, &mut Budget::unlimited()).unwrap();
+    let stated: Vec<u8> = "00096666344444407987555555367477"
+        .bytes()
+        .map(|digit| digit - b'0')
+        .collect();
+    assert_eq!(lengths, stated);
+    assert_eq!(reader.offset(), bytes.len());
+}
+
+#[test]
+fn the_run_codes_repeat_code_lengths_as_table_32_says() {
+    let (length_1, repeat, few_zeros, many_zeros) = ("00", "01", "10", "11");
+    let table = symbol_id_table(
+        &[(1, 2), (32, 2), (33, 2), (34, 2)],
+        &[
+            length_1, repeat, "01", few_zeros, "111", length_1, many_zeros, "0000000", many_zeros,
+            "1111111", length_1,
+        ],
+    );
+    let stated = [
+        vec![1; 1 + 4],
+        vec![0; 10],
+        vec![1],
+        vec![0; 11 + 138],
+        vec![1],
+    ]
+    .concat();
+    let lengths = symbol_id_code_lengths(
+        &mut HuffmanState::new(&table),
+        stated.len() as u32,
+        &mut Budget::unlimited(),
+    );
+    assert_eq!(lengths, Ok(stated));
+}
+
+#[test]
+fn a_symbol_id_table_t88_cannot_decode_is_invalid_data() {
+    let text = pack(&[
+        STRIPT_MINUS_1,
+        DELTA_T_1,
+        FIRST_S_3,
+        ID_A,
+        END_OF_STRIP,
+        "00000000",
+    ]);
+    let region = |table: &[u8]| huffman_region(HUFFMAN_TOP_LEFT, 0, &[], 1, &[table, &text]);
+    let (one, two) = ("0", "1");
+    let decodable = symbol_id_table(&[(1, 1), (2, 1)], &[one, two]);
+    assert!(drawn_by_the_decoder(&a_and_b(), &region(&decodable)).is_ok());
+    let (repeat_3, zeros_3) = ("100", "1000");
+    let (runcode_0, runcode_1) = ("0", "10");
+    for (what, table) in [
+        (
+            "a repeat before any code length",
+            symbol_id_table(&[(1, 1), (32, 1)], &[repeat_3]),
+        ),
+        (
+            "a repeat past SBNUMSYMS",
+            symbol_id_table(&[(1, 1), (32, 1)], &["0", repeat_3]),
+        ),
+        (
+            "a run of zeros past SBNUMSYMS",
+            symbol_id_table(&[(1, 1), (33, 1)], &["0", zeros_3]),
+        ),
+        (
+            "run codes with more codes than their lengths hold",
+            symbol_id_table(&[(1, 1), (2, 1), (3, 1)], &["0", "0"]),
+        ),
+        (
+            "an ID that matches no code",
+            symbol_id_table(&[(0, 1), (1, 2)], &[runcode_0, runcode_0]),
+        ),
+    ] {
+        assert!(
+            is_invalid_data(&page_with(&a_and_b(), &region(&table))),
+            "{what}"
+        );
+    }
+    let last_symbol_only = symbol_id_table(&[(0, 1), (1, 2)], &[runcode_0, runcode_1]);
+    assert_eq!(
+        drawn_by_the_decoder(&a_and_b(), &region(&last_symbol_only)),
+        Ok(drawn(&make_default_params(1), &[(&image(&SYMBOL_B), 3, 0)]))
+    );
+}
+
+#[test]
+fn the_symbol_id_table_and_refined_bitmaps_of_a_huffman_region_are_charged() {
+    let region = refined_region(HUFFMAN_TOP_LEFT | REFINE, [-1; 4], 0, TABLE_B14_CODES);
+    let slots = 2 * 2 * core::mem::size_of::<Option<Jbig2Image>>();
+    let (a_2_rows, b_4_rows, page, region_bitmap) = (2, 4, 2 * 12, 2 * 12);
+    let code_lengths = 2;
+    let codes = 2 * core::mem::size_of::<usize>();
+    let refined_3_and_5_rows = 3 + 5;
+    let exact = slots
+        + (a_2_rows + b_4_rows)
+        + page
+        + region_bitmap
+        + code_lengths
+        + codes
+        + refined_3_and_5_rows;
+    let stream = embedded(&page_with(&a_and_b(), &region));
+    assert!(decode_embedded_with_limit(&stream, exact).is_ok());
+    assert_eq!(
+        decode_embedded_with_limit(&stream, exact - 1).err(),
+        Some(Jbig2Error::LimitExceeded)
     );
 }

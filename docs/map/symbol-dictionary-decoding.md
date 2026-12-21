@@ -109,9 +109,9 @@ end (#19):
   with segment 16 as input) exports Figures H.12 a), b) and c).
 - The whole fixture decodes to three pages. Page 3 and the text region on
   page 2 are Figure H.5 as H.1 39) xxi) draws it
-  (`annex_h1_pages_2_and_3_carry_the_text_region_of_figure_h5`). Page 1's
-  text region is Huffman-coded and left blank; the halftone region on
-  pages 1 and 2 is `halftone-region-decoding.md`'s.
+  (`annex_h1_pages_2_and_3_carry_the_text_region_of_figure_h5`), and so is
+  page 1's, which is Huffman-coded (`text-region-decoding.md`); the halftone
+  region on pages 1 and 2 is `halftone-region-decoding.md`'s.
 - The test encoder `Coder` in `src/tests/symbol_dict.rs` writes the integer,
   IAID, generic and refinement decisions with `MqEncoder`; the tests decode
   what it writes for height classes, export runs, refinement and
@@ -122,11 +122,17 @@ end (#19):
 Measured on 2026-12-08 with a harness kept outside the repository, against
 `vendor/t88-conformance/` and its BMPs:
 
-- `codeStreamTest1_TT1` (the same bytes as Annex H.1): page 3 matches its
-  BMP; pages 1 and 2 differ by 651 and 568 pixels, the Huffman text region
-  of page 1 and the halftone region of both. `F01_200_TT9` and
-  `F01_200_TT10` match their BMPs. These are the only conformance streams
-  that decode by T.88's text.
+- `F01_200_TT9` and `F01_200_TT10` match their BMPs. These are the only
+  conformance streams that decode by T.88's text (measured again 2026-12-22).
+- `codeStreamTest1_TT1` is Annex H.1 with two bytes changed, in the symbol ID
+  table of page 1's Huffman-coded text region (`test-data.md`). Its bytes give
+  the symbols p, c and a the code lengths 1, 1 and 0, where H.1 gives 2, 2 and
+  1, so the region reads other values and runs past its data: the stream is
+  `InvalidData` on page 1, and pages 2 and 3 after it are not decoded
+  (2026-12-22, #23). The H.1 fixture decodes to all three of the stream's
+  BMPs, pixel for pixel. Before #23 the region was left blank and the stream
+  gave three pages. That it now ends in `InvalidData` with no page is accepted
+  (the maintainer's decision, 2026-12-22).
 - The text regions of `codeStreamTest1_TT2` to `codeStreamTest3_TT8` refer
   to no segment (referred-to segment count 0, read from the segment header
   bytes), so by Table 34 they have no symbols.

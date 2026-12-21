@@ -3,10 +3,13 @@
 How `src/text.rs` decodes a text region (`decode_text_region`, and
 `decode_text`, which symbol dictionaries also call for aggregate symbols). It
 was written in #19 from ITU-T T.88 (08/2018) 6.4 and 7.4.3 (where the text
-comes from: `docs/agents/thegraph.md`). Only the arithmetic coding variant
-is decoded: a Huffman-coded text region (SBHUFF 1) is `UnsupportedFeature`
-from `decode_text_region`, and the decoder leaves one blank on the page
-(README, "Limitations").
+comes from: `docs/agents/thegraph.md`); the Huffman coding variant was added
+in #23. `decode_text` is the procedure of 6.4.5 for both: what differs between
+them, how each value is read, is behind `TextCoding`, with `ArithmeticText`
+and `HuffmanText`. The decoder calls `decode_huffman_text_region` for SBHUFF
+1. The public `decode_text_region` takes an arithmetic decoder state, which a
+Huffman-coded region does not have, so it answers SBHUFF 1 with
+`UnsupportedFeature`.
 
 ## The procedure
 
@@ -31,6 +34,45 @@ from `decode_text_region`, and the decoder leaves one blank on the page
   (TI, SI) when TRANSPOSED is 1.
 - Coordinates are computed in `i128` and clamped to `i64` for
   `Jbig2Image::compose`, which clips what falls outside the region.
+
+## Huffman coding
+
+- The tables come from the Huffman flags (7.4.3.1.2, 7.4.3.1.6): B.6 or B.7
+  for the first S, B.8 to B.10 for delta S, B.11 to B.13 for delta T, B.14 or
+  B.15 for each refinement delta, B.1 for the refinement data size. A
+  selection of a user-supplied table is `UnsupportedFeature`, since code table
+  segments are not decoded. A selection of 2 where the field does not permit
+  it, and a refinement selection other than 0 with SBREFINE 0, are
+  `InvalidData`.
+- `TextRegionParams` has no field for the Huffman flags: `parse_with_flags`
+  hands them on, as `SymbolDictParams::parse_with_flags` does, so the public
+  struct is unchanged (the maintainer's choice, #23).
+- The symbol ID table (7.4.3.1.7) is 35 four-bit lengths of the run codes,
+  then run codes until SBNUMSYMS code lengths are read, then padding to a
+  byte. RUNCODE32 before any length has nothing to repeat, and a run past
+  SBNUMSYMS gives a length to no symbol: both are `InvalidData`. B.3 assigns
+  the codes, through `PrefixCodes` (`huffman-decoding.md`), which takes a
+  table of one symbol.
+- CURT is LOGSBSTRIPS bits and R one bit, read straight from the data (6.4.9,
+  6.4.11).
+- A refined instance's bitmap is arithmetic-coded data of its own: the size
+  from B.1, padding to a byte, then that many bytes (6.4.11 step 5). Each
+  instance starts a new arithmetic decoder on its bytes, and the GR contexts
+  carry on from one instance to the next, since 7.4.3.2 step 3 resets them
+  once per region. The next value is read right after those bytes.
+- A size of 0 for a refined bitmap with no pixels (a width or a height of 0)
+  starts no arithmetic decoder, as a symbol dictionary of no symbols does not
+  (`symbol-dictionary-decoding.md`): no clause read (6.4.11, E.3.5) forbids
+  it (the maintainer's choice, 2026-12-22, #23;
+  `a_refined_bitmap_of_no_pixels_may_have_no_data`). For a bitmap with pixels
+  a size of 0 is `InvalidData`, as `ArithState::new` refuses empty data.
+- The data is over where a value takes a bit past its end: `InvalidData`,
+  checked after each value. `HuffmanState` itself reads 0-bits there, which
+  Tables B.6 to B.13 decode as values, so without the check a region of
+  SBNUMINSTANCES 2^32 - 1 and a few bytes goes on for that many instances
+  (watched in #23: with the check off,
+  `a_huffman_region_of_the_most_instances_ends_with_its_data` had not ended
+  after 10 minutes).
 
 ## Values past `i32`
 
@@ -69,9 +111,21 @@ from `decode_text_region`, and the decoder leaves one blank on the page
   symbols) and the bitmap of each refined instance
   (`the_iaid_context_and_each_refined_bitmap_are_charged`). The region
   bitmap is the decoder's (`allocation-budget.md`).
+- In a Huffman-coded region, in place of the IAID context, the symbol ID code
+  lengths (SBNUMSYMS bytes) and a `usize` for each symbol with a code
+  (`the_symbol_id_table_and_refined_bitmaps_of_a_huffman_region_are_charged`).
 
 ## Checked against
 
+- Annex H.1 segment 3 (page 1) is Huffman-coded with strips of four rows; the
+  whole of page 1 is Figure H.1, as page 2 is
+  (`annex_h1_pages_1_and_2_are_figure_h1`).
+- The symbol ID table of 7.4.3.1.7's example gives the 32 code lengths printed
+  there.
+- `src/tests/text.rs` builds Huffman-coded regions from the codes Annex B
+  prints, for each standard table a field can select, and refined instances
+  with the test encoder of `src/tests/refinement.rs`. No external stream
+  refines inside a Huffman-coded text region.
 - Annex H.1 segment 18 (page 3) and segment 10 (page 2) draw Figure H.5
   (`annex_h1_pages_2_and_3_carry_the_text_region_of_figure_h5`, built from
   H.1 39) xxi) rather than from the decoder). Segment 18 refines its third
@@ -83,8 +137,13 @@ from `decode_text_region`, and the decoder leaves one blank on the page
 
 ## Not checked
 
-- That CURT is below SBSTRIPS, and the reserved bits of the flags.
-- `TextRegionParams::parse` reads SBRAT only when SBHUFF is 0. 7.4.3.1.3
-  makes it present whenever SBREFINE is 1 and SBRTEMPLATE is 0, Huffman
-  coding included. Huffman text regions are not decoded, so nothing reads
-  the field in that case yet.
+- That SBRTEMPLATE is 0 where SBREFINE is 0 (7.4.3.1.1).
+- That the number of user-supplied tables the Huffman flags select equals the
+  number of tables segments the region refers to (7.4.3.1.6): a region that
+  selects none and refers to one is decoded.
+- That CURT is below SBSTRIPS in arithmetic coding, and the reserved bit 15
+  of the Huffman flags.
+- That a refined instance's data is as long as its size says (6.4.11 step 7).
+  The arithmetic decoder reads ahead of the decision it returns and is fed
+  1-bits past the end (`arithmetic-decoding.md`), so the bytes it has taken do
+  not tell where its data ended. The size alone places what follows.

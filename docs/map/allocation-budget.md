@@ -54,8 +54,10 @@ declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
   symbol bitmap a dictionary decodes or copies (direct, refined or
   aggregated symbols, Huffman height class collective bitmaps, exported
   input symbols), the bitmap of each refined symbol instance, the IAID
-  context of each text region and of each refinement/aggregate-coded
-  dictionary (`1 << SBSYMCODELEN` bytes), each pattern dictionary's
+  context of each arithmetic-coded text region and of each
+  refinement/aggregate-coded dictionary (`1 << SBSYMCODELEN` bytes), the
+  symbol ID table of each Huffman-coded text region (a byte per symbol and a
+  `usize` per symbol with a code), each pattern dictionary's
   collective bitmap, pattern slots and pattern bitmaps, and each halftone
   region's bitmap, HSKIP, two gray-scale bitplanes (the one being decoded
   and the one above it) and its gray-scale values (4 bytes each,

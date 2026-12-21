@@ -2,9 +2,9 @@
 
 How `src/huffman.rs` decodes Huffman-coded values. It was written in #15
 from ITU-T T.88 (08/2018) Annex B (B.2 to B.5) and 7.4.13. The decoder uses
-it for Huffman-coded symbol dictionaries with the standard tables
-(`symbol-dictionary-decoding.md`); it leaves Huffman-coded text regions
-blank and skips code table segments (README, "Limitations").
+it for Huffman-coded symbol dictionaries and text regions with the standard
+tables (`symbol-dictionary-decoding.md`, `text-region-decoding.md`); it skips
+code table segments (README, "Limitations").
 
 ## The standard tables
 
@@ -38,6 +38,11 @@ blank and skips code table segments (README, "Limitations").
   order, starting at FIRSTCODE of that length. The table keeps the lines of
   each length in that order, so the line whose code is FIRSTCODE + k is the
   k-th line of that length.
+- `PrefixCodes` holds the codes B.3 assigns to a list of prefix lengths, and
+  `HuffmanTable` adds the lines they belong to. A text region's symbol ID
+  codes and run codes (7.4.3.1.7) are lengths without lines, so they use
+  `PrefixCodes` alone: `build_table` requires the lower and upper range lines
+  every Annex B table has, and a region of one symbol has one code.
 - Decoding reads one bit at a time and keeps the code read minus FIRSTCODE
   of the current length, which B.3's recurrence for FIRSTCODE gives without
   FIRSTCODE itself. No integer of PREFLEN bits is needed: a code table
@@ -91,4 +96,5 @@ blank and skips code table segments (README, "Limitations").
   parts one at a time. `get_bits` of more than 32 bits returns the last 32
   read. A truncated Huffman symbol dictionary reads export runs of 0 from
   those 0-bits; the export run limit ends it
-  (`symbol-dictionary-decoding.md`).
+  (`symbol-dictionary-decoding.md`). A text region checks `past_end` after each
+  value instead (`text-region-decoding.md`).

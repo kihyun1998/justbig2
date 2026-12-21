@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     decode, counted across the page bitmap (striped growth included), every
     generic and text region bitmap, symbol dictionary slots, every symbol
     bitmap a dictionary decodes or copies, each refined symbol instance, the
-    symbol ID (IAID) context of each text region and
-    refinement/aggregate-coded dictionary, each pattern dictionary's
+    symbol ID (IAID) context of each arithmetic-coded text region and
+    refinement/aggregate-coded dictionary, the symbol ID table of each
+    Huffman-coded text region, each pattern dictionary's
     collective bitmap, pattern slots and patterns, each halftone region's
     bitmap, skip mask, gray-scale bitplanes and gray-scale values, and the
     globals stream. A request that would pass it fails before it allocates.
@@ -29,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `PatternDict::try_from_collective()`
 - CI job running the library tests on a 32-bit target (i686-unknown-linux-gnu)
 - Pattern dictionary (type 16) and immediate halftone region (types 22 and 23) segments are decoded, as ITU-T T.88 6.6, 6.7 and Annex C describe, with arithmetic and MMR coding, the skipping of grid positions that draw nothing (HENABLESKIP) included, and a halftone region finds its pattern dictionary in the stream or in the globals. The decoder skipped them, so their regions were left blank; the halftone regions of pages 1 and 2 of the T.88 Annex H.1 datastream now decode to Figure H.11, and page 2 to Figure H.1. A halftone region that does not refer to exactly one pattern dictionary (T.88 7.3.1), a pattern dictionary that refers to any segment (7.3.1), and an MMR-coded gray-scale bitplane without the EOFB T.88 6.2.6 requires there, are an `InvalidData` error. Intermediate halftone region segments (type 20) are still skipped
+- Huffman-coded text regions are decoded, as ITU-T T.88 6.4 and 7.4.3 describe, with the standard tables and with refined symbol instances. They were left blank and returned as `Ok`; page 1 of the T.88 Annex H.1 datastream now decodes to Figure H.1. One that selects a user-supplied table is an `UnsupportedFeature` error, since code table segments are not decoded; a table selection T.88 does not permit, a symbol ID table 7.4.3.1.7 cannot decode, and data that ends before the region does are `InvalidData`. The T.88 conformance stream `codeStreamTest1_TT1`, whose symbol ID table differs from Annex H.1's in two bytes, is an `InvalidData` error for that reason, instead of three pages with the text of page 1 blank
 - `StoredSegment::pattern_dict`, the decoded pattern dictionary of a stored segment; code that builds a `StoredSegment` with a struct literal sets it
 
 ### Changed
@@ -57,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `halftone::HalftoneRegionParams::parse()` returns a `Result` instead of an `Option`: data shorter than its 21 bytes, and a combination operator (HCOMBOP) above 4, which ITU-T T.88 7.4.5.1.1 does not define, are `InvalidData` (HCOMBOP 5 to 7 was read as OR), and so is HMMR 1 with an HTEMPLATE other than 0 or with HENABLESKIP 1, which 7.4.5.1.1 forbids
 - `halftone::PatternDictParams::parse()` returns a `Result` instead of an `Option`: data shorter than its 7 bytes, an HDPW or HDPH of 0 (ITU-T T.88 7.4.4.1.2, 7.4.4.1.3), an HDTEMPLATE other than 0 with HDMMR 1, and a reserved flags bit 3 to 7 set (7.4.4.1.1) are `InvalidData`
 - An extension segment whose Necessary bit is set is an `UnsupportedFeature` error instead of being skipped, as ITU-T T.88 7.4.14 says a decoder that cannot parse its type cannot decode the page; one shorter than its four-byte extension type, or with the Necessary bit set and the Reserved bit clear (7.4.14), is `InvalidData`
+- `TextRegionParams::parse()` reads the refinement AT flags (SBRAT) of a Huffman-coded text region with SBREFINE 1 and SBRTEMPLATE 0, as ITU-T T.88 7.4.3.1.3 says they are there, instead of reading SBNUMINSTANCES from their place
 - `text::decode_text_region()` decodes the refinement of a symbol instance marked for it, the strip's closing out-of-band value and the first STRIPT value, and fails with `InvalidData` in the cases above
 
 ### Fixed

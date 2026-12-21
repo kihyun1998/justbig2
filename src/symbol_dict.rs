@@ -16,7 +16,7 @@ use crate::huffman::{self, HuffmanState, HuffmanTable};
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::mmr;
 use crate::refinement::{self, Refinement};
-use crate::text::{self, RefCorner, TextContexts, TextRegionParams};
+use crate::text::{self, ArithmeticText, RefCorner, TextContexts, TextRegionParams};
 
 /// A symbol dictionary — an array of glyph images.
 #[derive(Debug, Clone)]
@@ -262,7 +262,7 @@ pub(crate) fn decode_symbol_dictionary(
             let mut reader = HuffmanState::new(data.get(end..).unwrap_or_default());
             export_runs(
                 n_all,
-                || huffman_number(&mut reader, &tables.exrunlength, "export run length"),
+                || reader.get_number(&tables.exrunlength, "export run length"),
                 |i| take(i, &mut new, budget),
             )?;
         }
@@ -391,7 +391,7 @@ fn huffman_symbols(
     while new.len() < params.sdnumnewsyms as usize {
         another_height_class(params, &mut classes)?;
         let mut reader = HuffmanState::new(data.get(position..).unwrap_or_default());
-        let dh = huffman_number(&mut reader, &tables.dh, "height class delta height")?;
+        let dh = reader.get_number(&tables.dh, "height class delta height")?;
         height = text::size(height, dh, "height class")?;
         let first = new.len();
         let mut width: u32 = 0;
@@ -408,7 +408,7 @@ fn huffman_symbols(
             })?;
             new.push(Some(Jbig2Image::try_new(width, height, budget)?));
         }
-        let bmsize = huffman_number(&mut reader, &tables.bmsize, "height class bitmap size")?;
+        let bmsize = reader.get_number(&tables.bmsize, "height class bitmap size")?;
         reader.align();
         position += reader.offset();
         let mut collective = Jbig2Image::try_new(total, height, budget)?;
@@ -466,36 +466,16 @@ struct HuffmanTables {
 
 impl HuffmanTables {
     fn select(flags: u16) -> Result<Self> {
-        let standard = |selection: u16, tables: [usize; 2], field: &str| match selection {
-            0 | 1 => huffman::build_standard_table(tables[usize::from(selection)]),
-            3 => Err(Jbig2Error::UnsupportedFeature(alloc::format!(
-                "user-supplied Huffman table for {field}"
-            ))),
-            _ => Err(Jbig2Error::InvalidData(alloc::format!(
-                "{field} selection 2, which T.88 does not permit"
-            ))),
-        };
         if flags >> 6 & 1 != 0 {
-            return Err(Jbig2Error::UnsupportedFeature(
-                "user-supplied Huffman table for SDHUFFBMSIZE".into(),
-            ));
+            return Err(huffman::user_supplied("SDHUFFBMSIZE"));
         }
         let table_b1 = huffman::build_standard_table(0)?;
         Ok(HuffmanTables {
-            dh: standard(flags >> 2 & 3, [3, 4], "SDHUFFDH")?,
-            dw: standard(flags >> 4 & 3, [1, 2], "SDHUFFDW")?,
+            dh: huffman::select_table(flags >> 2 & 3, &[3, 4], "SDHUFFDH")?,
+            dw: huffman::select_table(flags >> 4 & 3, &[1, 2], "SDHUFFDW")?,
             bmsize: table_b1.clone(),
             exrunlength: table_b1,
         })
-    }
-}
-
-fn huffman_number(reader: &mut HuffmanState, table: &HuffmanTable, what: &str) -> Result<i32> {
-    match reader.get(table)? {
-        (value, false) => Ok(value),
-        (_, true) => Err(Jbig2Error::InvalidData(alloc::format!(
-            "out-of-band value for {what}"
-        ))),
     }
 }
 
@@ -593,7 +573,8 @@ fn aggregate<'s>(
                 sbrtemplate: params.sdrtemplate,
                 sbrat: params.sdrat,
             };
-            text::decode_text(&region, state, &mut bitmap, symbols, contexts, budget)?;
+            let mut coding = ArithmeticText { state, contexts };
+            text::decode_text(&region, &mut coding, &mut bitmap, symbols, budget)?;
         }
         _ => {
             return Err(Jbig2Error::InvalidData(

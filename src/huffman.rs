@@ -5,6 +5,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
 
 /// One table line (T.88 B.2): the length of its prefix code (`preflen`), the
@@ -31,12 +32,66 @@ pub struct HuffmanParams {
 /// A table whose lines have their prefix codes assigned (T.88 B.3).
 #[derive(Debug, Clone)]
 pub struct HuffmanTable {
-    pub(crate) lenmax: u8,
+    pub(crate) codes: PrefixCodes,
     lines: Vec<HuffmanLine>,
-    first_of_length: Vec<usize>,
-    lines_by_code: Vec<usize>,
     lower_range_line: usize,
     oob_line: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PrefixCodes {
+    pub(crate) lenmax: u8,
+    first_of_length: Vec<usize>,
+    lines_by_code: Vec<usize>,
+}
+
+impl PrefixCodes {
+    pub(crate) fn assign(preflens: impl Iterator<Item = u8> + Clone) -> Result<Self> {
+        Self::assign_with_budget(preflens, &mut Budget::unlimited())
+    }
+
+    pub(crate) fn assign_with_budget(
+        preflens: impl Iterator<Item = u8> + Clone,
+        budget: &mut Budget,
+    ) -> Result<Self> {
+        let lenmax = preflens.clone().max().unwrap_or(0);
+        let mut lencount = vec![0usize; lenmax as usize + 1];
+        for preflen in preflens.clone() {
+            lencount[preflen as usize] += 1;
+        }
+        lencount[0] = 0;
+        let coded_lines: usize = lencount.iter().sum();
+        budget.charge_slots::<usize>(coded_lines as u32, "Huffman codes overflow")?;
+
+        let mut codes_left: usize = 1;
+        for &count in &lencount[1..] {
+            codes_left = codes_left.saturating_mul(2).min(coded_lines);
+            if count > codes_left {
+                return Err(invalid("Huffman table has more lines than prefix codes"));
+            }
+            codes_left -= count;
+        }
+
+        let mut first_of_length = vec![0usize; lenmax as usize + 2];
+        for len in 1..=lenmax as usize {
+            first_of_length[len + 1] = first_of_length[len] + lencount[len];
+        }
+        let mut next_of_length = first_of_length.clone();
+        let mut lines_by_code = vec![0usize; coded_lines];
+        for (index, preflen) in preflens.enumerate() {
+            if preflen > 0 {
+                let slot = &mut next_of_length[preflen as usize];
+                lines_by_code[*slot] = index;
+                *slot += 1;
+            }
+        }
+
+        Ok(PrefixCodes {
+            lenmax,
+            first_of_length,
+            lines_by_code,
+        })
+    }
 }
 
 /// Assign the prefix codes of a table (T.88 B.3).
@@ -61,42 +116,9 @@ pub fn build_table(params: &HuffmanParams) -> Result<HuffmanTable> {
         return Err(invalid("Huffman table line has a range length past 32"));
     }
 
-    let lenmax = lines.iter().map(|line| line.preflen).max().unwrap_or(0);
-    let mut lencount = vec![0usize; lenmax as usize + 1];
-    for line in lines {
-        lencount[line.preflen as usize] += 1;
-    }
-    lencount[0] = 0;
-    let coded_lines: usize = lencount.iter().sum();
-
-    let mut codes_left: usize = 1;
-    for &count in &lencount[1..] {
-        codes_left = codes_left.saturating_mul(2).min(coded_lines);
-        if count > codes_left {
-            return Err(invalid("Huffman table has more lines than prefix codes"));
-        }
-        codes_left -= count;
-    }
-
-    let mut first_of_length = vec![0usize; lenmax as usize + 2];
-    for len in 1..=lenmax as usize {
-        first_of_length[len + 1] = first_of_length[len] + lencount[len];
-    }
-    let mut next_of_length = first_of_length.clone();
-    let mut lines_by_code = vec![0usize; coded_lines];
-    for (index, line) in lines.iter().enumerate() {
-        if line.preflen > 0 {
-            let slot = &mut next_of_length[line.preflen as usize];
-            lines_by_code[*slot] = index;
-            *slot += 1;
-        }
-    }
-
     Ok(HuffmanTable {
-        lenmax,
+        codes: PrefixCodes::assign(lines.iter().map(|line| line.preflen))?,
         lines: lines.clone(),
-        first_of_length,
-        lines_by_code,
         lower_range_line: lines.len() - special_lines,
         oob_line: params.htoob.then(|| lines.len() - 1),
     })
@@ -137,7 +159,7 @@ impl<'a> HuffmanState<'a> {
     ///
     /// Fails with `InvalidData` where the bits read match no line's code.
     pub fn get(&mut self, table: &HuffmanTable) -> Result<(i32, bool)> {
-        let index = self.read_prefix(table)?;
+        let index = self.get_code(&table.codes)?;
         let line = table.lines[index];
         let htoffset = self.get_bits(line.rangelen) as i32;
         if table.oob_line == Some(index) {
@@ -162,27 +184,47 @@ impl<'a> HuffmanState<'a> {
         self.bit_position / 8
     }
 
-    fn read_prefix(&mut self, table: &HuffmanTable) -> Result<usize> {
+    pub(crate) fn past_end(&self) -> bool {
+        self.bit_position > self.data.len().saturating_mul(8)
+    }
+
+    pub(crate) fn take_bytes(&mut self, length: usize) -> Option<&'a [u8]> {
+        self.align();
+        let bytes = self.data.get(self.offset()..)?.get(..length)?;
+        self.bit_position += length * 8;
+        Some(bytes)
+    }
+
+    pub(crate) fn get_code(&mut self, codes: &PrefixCodes) -> Result<usize> {
         let mut code_past_first: usize = 0;
-        for len in 1..=table.lenmax as usize {
+        for len in 1..=codes.lenmax as usize {
             code_past_first = code_past_first * 2 + self.get_bits(1) as usize;
-            let first = table.first_of_length[len];
-            let count = table.first_of_length[len + 1] - first;
+            let first = codes.first_of_length[len];
+            let count = codes.first_of_length[len + 1] - first;
             if code_past_first < count {
-                return Ok(table.lines_by_code[first + code_past_first]);
+                return Ok(codes.lines_by_code[first + code_past_first]);
             }
             code_past_first -= count;
-            if code_past_first >= table.lines_by_code.len() {
+            if code_past_first >= codes.lines_by_code.len() {
                 break;
             }
         }
         Err(invalid("Huffman code matches no table line"))
     }
 
-    fn get_bits_within(&mut self, n: u8) -> Result<u32> {
+    pub(crate) fn get_number(&mut self, table: &HuffmanTable, what: &str) -> Result<i32> {
+        match self.get(table)? {
+            (value, false) => Ok(value),
+            (_, true) => Err(Jbig2Error::InvalidData(alloc::format!(
+                "out-of-band value for {what}"
+            ))),
+        }
+    }
+
+    pub(crate) fn get_bits_within(&mut self, n: u8, past_end: &str) -> Result<u32> {
         let value = self.get_bits(n);
-        if self.bit_position > self.data.len().saturating_mul(8) {
-            return Err(invalid("code table segment ends inside its table lines"));
+        if self.past_end() {
+            return Err(invalid(past_end));
         }
         Ok(value)
     }
@@ -478,6 +520,28 @@ pub fn build_standard_table(index: usize) -> Result<HuffmanTable> {
     })
 }
 
+const USER_SUPPLIED_TABLE: u16 = 3;
+
+pub(crate) fn user_supplied(field: &str) -> Jbig2Error {
+    Jbig2Error::UnsupportedFeature(alloc::format!("user-supplied Huffman table for {field}"))
+}
+
+pub(crate) fn select_table(
+    selection: u16,
+    standard: &[usize],
+    field: &str,
+) -> Result<HuffmanTable> {
+    match standard.get(usize::from(selection)) {
+        Some(&index) => build_standard_table(index),
+        None if selection == USER_SUPPLIED_TABLE => Err(user_supplied(field)),
+        None => Err(Jbig2Error::InvalidData(alloc::format!(
+            "{field} selection {selection}, which T.88 does not permit"
+        ))),
+    }
+}
+
+const INSIDE_LINES: &str = "code table segment ends inside its table lines";
+
 /// Parse a user-defined Huffman table from segment data (a code table
 /// segment, T.88 7.4.13 and B.2).
 ///
@@ -503,20 +567,20 @@ pub fn parse_user_table(data: &[u8]) -> Result<HuffmanParams> {
     let mut lines = Vec::new();
     let mut currangelow = i64::from(htlow);
     while currangelow < i64::from(hthigh) {
-        let preflen = reader.get_bits_within(htps)? as u8;
-        let rangelen = reader.get_bits_within(htrs)? as u8;
+        let preflen = reader.get_bits_within(htps, INSIDE_LINES)? as u8;
+        let rangelen = reader.get_bits_within(htrs, INSIDE_LINES)? as u8;
         if rangelen > 32 {
             return Err(invalid("user table line has a range length past 32"));
         }
         lines.push(line(preflen, rangelen, currangelow as i32));
         currangelow += 1i64 << rangelen;
     }
-    let lowpreflen = reader.get_bits_within(htps)? as u8;
+    let lowpreflen = reader.get_bits_within(htps, INSIDE_LINES)? as u8;
     lines.push(line(lowpreflen, 32, htlow.wrapping_sub(1)));
-    let highpreflen = reader.get_bits_within(htps)? as u8;
+    let highpreflen = reader.get_bits_within(htps, INSIDE_LINES)? as u8;
     lines.push(line(highpreflen, 32, hthigh));
     if htoob {
-        let oobpreflen = reader.get_bits_within(htps)? as u8;
+        let oobpreflen = reader.get_bits_within(htps, INSIDE_LINES)? as u8;
         lines.push(line(oobpreflen, 0, 0));
     }
     Ok(HuffmanParams { htoob, lines })

@@ -136,14 +136,14 @@ patterns too large, and one of too many, each `LimitExceeded` under 1 MiB.
 - Annex H.1, from `tests/fixtures/annex-h.jbig2` (`test-data.md`): the
   pattern dictionaries of segments 5 (MMR) and 12 (arithmetic) hold the 16
   patterns Figure H.11 draws; the gray-scale images of segments 6 (MMR) and
-  13 (arithmetic) hold the values H.1 n) lists, GI[ng, mg] = ng + mg; page
-  1's halftone region decodes to Figure H.11 and page 2 to Figure H.1.
+  13 (arithmetic) hold the values H.1 n) lists, GI[ng, mg] = ng + mg;
+  pages 1 and 2 decode to Figure H.1, which holds Figure H.11.
 - `vendor/t88-conformance/`, with a harness kept outside the repository
-  (2026-12-09): `codeStreamTest1_TT1` page 2 matches its BMP
-  (`_TT01.bmp`). Page 1 has 83 pixels off, all inside (4, 1) to (40, 8):
-  its Huffman-coded text region, which the decoder leaves blank (#23). Page 3
-  and `F01_200_TT9`, `_TT10` match as before; no other stream there has a
-  halftone region.
+  (2026-12-09): the halftone regions of `codeStreamTest1_TT1` pages 1 and 2
+  matched its BMPs (`_TT00.bmp`, `_TT01.bmp`). Since #23 that stream is
+  `InvalidData` in page 1's text region (`symbol-dictionary-decoding.md`);
+  the H.1 fixture, whose halftone regions are the same bytes, matches both
+  BMPs whole (2026-12-22). No other stream there has a halftone region.
 - Neither Annex H.1 nor a stream of `vendor/t88-conformance/` has an
   intermediate halftone region (type 20), the question #22 left for #4: H.1's
   halftone regions are type 23, segment 6 referring to 5 and segment 13 to
