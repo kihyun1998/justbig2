@@ -157,16 +157,17 @@ fn a_pattern_wider_than_128_pixels_decodes_with_the_at_pixel_of_table_27() {
     }
 }
 
-struct Grid {
-    flags: u8,
-    hgw: u32,
-    hgh: u32,
-    hgx: i32,
-    hgy: i32,
-    hrx: u16,
+#[derive(Default)]
+pub(super) struct Grid {
+    pub(super) flags: u8,
+    pub(super) hgw: u32,
+    pub(super) hgh: u32,
+    pub(super) hgx: i32,
+    pub(super) hgy: i32,
+    pub(super) hrx: u16,
 }
 
-fn halftone_region(
+pub(super) fn halftone_region(
     number: u32,
     referred: &[u8],
     (width, height): (u32, u32),
@@ -437,7 +438,7 @@ fn two_patterns() -> PatternDict {
     PatternDict::from_collective(&collective, 4, 4, 2)
 }
 
-fn grid(hgw: u32, hgh: u32) -> HalftoneRegionParams {
+pub(super) fn grid(hgw: u32, hgh: u32) -> HalftoneRegionParams {
     HalftoneRegionParams {
         hmmr: false,
         htemplate: 0,

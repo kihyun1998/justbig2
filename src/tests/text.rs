@@ -9,7 +9,7 @@ use crate::image::{ComposeOp, Jbig2Image};
 use crate::refinement::RefinementRegionParams;
 use crate::symbol_dict::SymbolDict;
 use crate::text::{
-    decode_text_region, decode_text_region_with_budget, symbol_id_code_lengths, RefCorner,
+    decode_text_region, decode_text_region_within, symbol_id_code_lengths, RefCorner,
     TextRegionParams,
 };
 
@@ -17,7 +17,7 @@ use super::api::page_rows;
 use super::arith::{MqEncoder, TEST_STREAM};
 use super::budget::{embedded, end_of_page, is_invalid_data, page_info, region_info, segment};
 use super::mmr::pack;
-use super::symbol_dict::{segment_data, template_0, TEMPLATE_0_AT};
+use super::symbol_dict::{segment_data, template_0, with_budget, TEMPLATE_0_AT};
 use crate::{decode_embedded, decode_embedded_with_limit};
 
 fn make_dict_with_glyphs() -> SymbolDict {
@@ -458,8 +458,15 @@ fn the_iaid_context_and_each_refined_bitmap_are_charged() {
     let mut budget = Budget::new(limit);
     let mut state = ArithState::new(&data).unwrap();
     let mut region = Jbig2Image::new(16, 12);
-    decode_text_region_with_budget(&params, &mut state, &mut region, &[&dict], 2, &mut budget)
-        .unwrap();
+    decode_text_region_within(
+        &params,
+        &mut state,
+        &mut region,
+        &[&dict],
+        2,
+        &mut with_budget(&mut budget),
+    )
+    .unwrap();
     let iaid_of_2_symbols = 2;
     let refined_5x3 = 3;
     assert_eq!(
@@ -471,7 +478,7 @@ fn the_iaid_context_and_each_refined_bitmap_are_charged() {
 // --- Huffman-coded text regions, through the decoder ---
 
 const HUFFMAN_TOP_LEFT: u16 = 0x0011;
-const REFINE: u16 = 0x0002;
+pub(super) const REFINE: u16 = 0x0002;
 const TEMPLATE_1: u16 = 0x8000;
 
 const STRIPT_MINUS_1: &str = "0";
@@ -482,7 +489,7 @@ const END_OF_STRIP: &str = "01";
 const ID_A: &str = "0";
 const ID_B: &str = "1";
 
-fn dictionary_of(symbols: &[Jbig2Image]) -> Vec<u8> {
+pub(super) fn dictionary_of(symbols: &[Jbig2Image]) -> Vec<u8> {
     let mut coder = Coder::new(0);
     let mut height = 0;
     for symbol in symbols {
@@ -822,6 +829,26 @@ fn a_huffman_region_of_the_most_instances_ends_with_its_data() {
     let sbnuminstances_at = 17 + 4;
     region[sbnuminstances_at..sbnuminstances_at + 4].copy_from_slice(&[0xFF; 4]);
     assert!(is_invalid_data(&page_with(&a_and_b(), &region)));
+}
+
+#[test]
+fn a_huffman_region_has_the_allowance_of_its_segment() {
+    let transposed = 0x0040;
+    let delta_s_0 = "000";
+    let (width, height) = (512, 4);
+    let row = Jbig2Image::new(width, 1);
+    let decode = |instances: u32| {
+        let mut text = vec![STRIPT_MINUS_1, DELTA_T_1, FIRST_S_3, ID_A];
+        text.extend([delta_s_0, ID_A].repeat(instances as usize - 1));
+        text.push(END_OF_STRIP);
+        let parts = [&every_symbol_of_length_1(1)[..], &pack(&text)];
+        let flags = HUFFMAN_TOP_LEFT | transposed;
+        let mut region = huffman_region(flags, 0, &[], instances, &parts);
+        region.splice(..17, region_info(width, height, 0, 0));
+        decode_embedded(&embedded(&page_with(core::slice::from_ref(&row), &region))).map(|_| ())
+    };
+    assert_eq!(decode(100), Ok(()));
+    assert_eq!(decode(1000), Err(Jbig2Error::ExcessiveWork));
 }
 
 #[test]

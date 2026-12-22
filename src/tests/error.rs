@@ -10,6 +10,12 @@ fn error_display() {
 
     let e = Jbig2Error::InternalError("overflow".into());
     assert_eq!(e.to_string(), "internal error: overflow");
+
+    let e = Jbig2Error::ExcessiveWork;
+    assert_eq!(
+        e.to_string(),
+        "segment draws too much for its size and the bitmaps it draws on"
+    );
 }
 
 #[test]

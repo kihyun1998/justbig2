@@ -1,7 +1,8 @@
 # Allocation budget
 
 How the decoder sizes and counts what it allocates from sizes the stream
-declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
+declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2). What bounds the
+time a decode takes is in `bounded-work.md`.
 
 ## Sizes
 
@@ -64,8 +65,11 @@ declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2).
   `halftone-region-decoding.md`). Not counted: the `page_out` clone of a finished
   page, the allocations #1 left out (the referred-to list, segment data),
   the MMR decoder's lists of changing elements, which #14 left out
-  (`mmr-decoding.md`), and the context tables whose size the stream does
-  not set: the GB contexts (at most 65,536 bytes, template 0; one set per
+  (`mmr-decoding.md`), what finds a segment, page or symbol without a walk
+  (`bounded-work.md`: for each segment a map entry and its header's length,
+  for each page entries in a map and a set, for each referred-to dictionary
+  a pair), whose size follows the input's, and the context tables whose size
+  the stream does not set: the GB contexts (at most 65,536 bytes, template 0; one set per
   pattern dictionary and per halftone region's bitplanes), the GR
   contexts (at most 8,192 bytes) and the integer decoders' contexts (512
   bytes each), allocated once per region or dictionary

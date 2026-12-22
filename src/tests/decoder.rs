@@ -335,7 +335,7 @@ fn nothing_after_the_end_of_file_is_read_or_kept() {
     decoder.write(&stream).unwrap();
     decoder.write(&[0xFF; 64]).unwrap();
     assert_eq!(decoder.state, DecoderState::Eof);
-    assert!(decoder.buf.is_empty());
+    assert!(decoder.buf.unread().is_empty());
     assert!(decoder.page_out().is_some());
     assert!(decoder.page_out().is_none());
 }
@@ -846,14 +846,14 @@ fn nothing_written_after_finish_is_read_or_kept() {
     decoder.write(&page_info(16, 16, 0)).unwrap();
     decoder.write(&first_bytes_of_a_header).unwrap();
     decoder.finish().unwrap();
-    assert!(decoder.buf.is_empty());
+    assert!(decoder.buf.unread().is_empty());
     decoder
         .write(&embedded(&[
             on_page(page_info(8, 8, 0), 2),
             on_page(end_of_page(2), 2),
         ]))
         .unwrap();
-    assert!(decoder.buf.is_empty());
+    assert!(decoder.buf.unread().is_empty());
     decoder.finish().unwrap();
     assert_eq!(decoder.page().map(|page| page.width), Some(16));
     assert!(decoder.page().is_none());

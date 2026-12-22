@@ -108,6 +108,10 @@ requires but the decoder does not check is under *Not checked*: the rule of
 - Every grid position is drawn, HENABLESKIP or not: 6.6.5.2 does not read
   HSKIP. A pattern placed outside the region is clipped
   (`region-composition.md`).
+- A grid of HGW 0 or HGH 0 has no position to draw or to skip, and costs
+  nothing for the other dimension. The bytes the patterns draw are counted
+  against the allowance of the segment; passing it is `ExcessiveWork`
+  (`bounded-work.md`).
 - The region is drawn on the page as other regions are: its external
   combination operator, checked before the region is decoded, and the
   striping rules (`page-composition.md`).

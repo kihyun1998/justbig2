@@ -426,7 +426,7 @@ fn template_pixels(template: u8, gbat: &[i16; 8]) -> Vec<(i64, i64)> {
     pixels
 }
 
-fn sltp_context(template: u8) -> usize {
+pub(super) fn sltp_context(template: u8) -> usize {
     figure_bits(SLTP_FIGURES[usize::from(template)].concat().chars())
 }
 

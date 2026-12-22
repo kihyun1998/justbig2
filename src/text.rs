@@ -13,7 +13,8 @@ use crate::error::{Jbig2Error, Result};
 use crate::huffman::{self, HuffmanState, HuffmanTable, PrefixCodes};
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::refinement::{self, Refinement};
-use crate::symbol_dict::SymbolDict;
+use crate::symbol_dict::{SymbolDict, SymbolTable};
+use crate::work::{Allowance, Limits};
 
 /// Reference corner for glyph placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +161,10 @@ impl TextRegionParams {
 /// than 0 or 1, a refined bitmap of negative
 /// size, or a refinement that `refinement::decode_refinement_region`
 /// refuses.
+///
+/// Never fails with [`Jbig2Error::ExcessiveWork`], which depends on the size
+/// of a segment: what is drawn here is bounded only by SBNUMINSTANCES and the
+/// symbols' sizes.
 pub fn decode_text_region(
     params: &TextRegionParams,
     state: &mut ArithState,
@@ -167,33 +172,31 @@ pub fn decode_text_region(
     dicts: &[&SymbolDict],
     sbnumsyms: u32,
 ) -> Result<()> {
-    decode_text_region_with_budget(
-        params,
-        state,
-        image,
-        dicts,
-        sbnumsyms,
-        &mut Budget::unlimited(),
-    )
+    let limits = &mut Limits {
+        budget: &mut Budget::unlimited(),
+        allowance: Allowance::unlimited(),
+    };
+    decode_text_region_within(params, state, image, dicts, sbnumsyms, limits)
 }
 
-pub(crate) fn decode_text_region_with_budget(
+pub(crate) fn decode_text_region_within(
     params: &TextRegionParams,
     state: &mut ArithState,
     image: &mut Jbig2Image,
     dicts: &[&SymbolDict],
     sbnumsyms: u32,
-    budget: &mut Budget,
+    limits: &mut Limits,
 ) -> Result<()> {
     if params.sbhuff {
         return Err(Jbig2Error::UnsupportedFeature(
             "huffman-coded text region from an arithmetic decoder state".into(),
         ));
     }
-    let contexts = &mut TextContexts::new(symbol_code_length(sbnumsyms), budget)?;
+    let contexts = &mut TextContexts::new(symbol_code_length(sbnumsyms), limits.budget)?;
     let mut coding = ArithmeticText { state, contexts };
-    let symbols = |id| symbol(dicts, sbnumsyms, id);
-    decode_text(params, &mut coding, image, symbols, budget)
+    let table = SymbolTable::new(dicts);
+    let symbols = |id| symbol(&table, sbnumsyms, id);
+    decode_text(params, &mut coding, image, symbols, limits)
 }
 
 pub(crate) fn decode_huffman_text_region(
@@ -203,19 +206,20 @@ pub(crate) fn decode_huffman_text_region(
     image: &mut Jbig2Image,
     dicts: &[&SymbolDict],
     sbnumsyms: u32,
-    budget: &mut Budget,
+    limits: &mut Limits,
 ) -> Result<()> {
     let tables = TextTables::select(huffman_flags, params.sbrefine)?;
     let mut reader = HuffmanState::new(data);
-    let code_lengths = symbol_id_code_lengths(&mut reader, sbnumsyms, budget)?;
+    let code_lengths = symbol_id_code_lengths(&mut reader, sbnumsyms, limits.budget)?;
     let mut coding = HuffmanText {
         reader,
         tables,
-        symbol_ids: PrefixCodes::assign_with_budget(code_lengths.iter().copied(), budget)?,
+        symbol_ids: PrefixCodes::assign_with_budget(code_lengths.iter().copied(), limits.budget)?,
         gr: Vec::new(),
     };
-    let symbols = |id| symbol(dicts, sbnumsyms, id);
-    decode_text(params, &mut coding, image, symbols, budget)
+    let table = SymbolTable::new(dicts);
+    let symbols = |id| symbol(&table, sbnumsyms, id);
+    decode_text(params, &mut coding, image, symbols, limits)
 }
 
 const RUNCODES: usize = 35;
@@ -264,11 +268,11 @@ fn within_data(reader: &HuffmanState) -> Result<()> {
     Ok(())
 }
 
-fn symbol<'a>(dicts: &[&'a SymbolDict], sbnumsyms: u32, id: u32) -> Option<&'a Jbig2Image> {
+fn symbol<'a>(table: &SymbolTable<'a>, sbnumsyms: u32, id: u32) -> Option<&'a Jbig2Image> {
     if id >= sbnumsyms {
         return None;
     }
-    concatenated(dicts, id)
+    table.glyph(id)
 }
 
 pub(crate) fn symbol_code_length(sbnumsyms: u32) -> u8 {
@@ -276,16 +280,6 @@ pub(crate) fn symbol_code_length(sbnumsyms: u32) -> u8 {
         0 | 1 => 0,
         n => (32 - (n - 1).leading_zeros()) as u8,
     }
-}
-
-pub(crate) fn concatenated<'a>(dicts: &[&'a SymbolDict], mut id: u32) -> Option<&'a Jbig2Image> {
-    for dict in dicts {
-        match id.checked_sub(dict.n_symbols()) {
-            Some(rest) => id = rest,
-            None => return dict.glyph(id),
-        }
-    }
-    None
 }
 
 pub(crate) struct TextContexts {
@@ -514,8 +508,9 @@ pub(crate) fn decode_text<'s>(
     coding: &mut impl TextCoding,
     image: &mut Jbig2Image,
     symbols: impl Fn(u32) -> Option<&'s Jbig2Image>,
-    budget: &mut Budget,
+    limits: &mut Limits,
 ) -> Result<()> {
+    limits.allowance.extend(image.data.len());
     image.clear(u8::from(params.sbdefpixel));
     let right = matches!(
         params.refcorner,
@@ -549,6 +544,7 @@ pub(crate) fn decode_text<'s>(
                     "text region holds more symbol instances than SBNUMINSTANCES".into(),
                 ));
             }
+            limits.allowance.place_instance()?;
             let curt = if params.sbstrips == 1 {
                 0
             } else {
@@ -576,7 +572,7 @@ pub(crate) fn decode_text<'s>(
                 };
             let refined;
             let bitmap = if refine {
-                refined = refine_instance(params, coding, symbol, budget)?;
+                refined = refine_instance(params, coding, symbol, limits.budget)?;
                 &refined
             } else {
                 symbol
@@ -595,7 +591,8 @@ pub(crate) fn decode_text<'s>(
             };
             let x = if right { x - (w - 1) } else { x };
             let y = if bottom { y - (h - 1) } else { y };
-            image.compose(bitmap, clamp(x), clamp(y), params.sbcombop)?;
+            let (x, y) = (clamp(x), clamp(y));
+            image.compose_within(bitmap, x, y, params.sbcombop, &mut limits.allowance)?;
             if !params.transposed && !right {
                 curs += w - 1;
             } else if params.transposed && !bottom {

@@ -170,6 +170,11 @@ Table 37 in 7.4.6.4 (#21).
   after Figures 3(a), 4, 5, 6 and 8 to 11 and encodes with `MqEncoder`
   (`arithmetic-decoding.md`).
 
+## A region of no width
+
+- When its rows are read and when not: `bounded-work.md`, *Loops that do not
+  run*.
+
 ## Speed
 
 - `F01_200_TT10` (1728x2339, template 0), decoded 15 times by each side in a

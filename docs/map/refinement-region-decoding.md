@@ -103,6 +103,11 @@ pages 34 to 36 of the PDF (0-based page indexes 33 to 35) rendered with
   moved AT pixels, offsets up to `i32::MIN` and `i32::MAX`, and TPGRON on
   and off.
 
+## A region of no width
+
+- When its rows are read and when not: `bounded-work.md`, *Loops that do not
+  run*.
+
 ## Speed
 
 - A refinement of the `F01_200_TT10` page (1728x2339) by itself with 20,000

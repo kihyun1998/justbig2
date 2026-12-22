@@ -34,6 +34,9 @@ Huffman-coded region does not have, so it answers SBHUFF 1 with
   (TI, SI) when TRANSPOSED is 1.
 - Coordinates are computed in `i128` and clamped to `i64` for
   `Jbig2Image::compose`, which clips what falls outside the region.
+- Bytes drawn and symbol instances are counted against the allowance of the
+  segment; passing it is `ExcessiveWork` (`bounded-work.md`). An instance is
+  counted before its symbol ID is read, in both codings.
 
 ## Huffman coding
 

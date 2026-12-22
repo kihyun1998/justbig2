@@ -5,6 +5,7 @@
 use crate::arith::{ArithCx, ArithState};
 use crate::error::{Jbig2Error, Result};
 use crate::image::Jbig2Image;
+use crate::work;
 
 use Pixel::{At, Fixed};
 
@@ -141,11 +142,15 @@ pub(crate) fn decode_bitmap(
     }
     let (runs, count) = runs(template, gbat)?;
     let runs = &runs[..count];
+    if image.width == 0 && !tpgdon {
+        return Ok(());
+    }
 
     let stride = image.stride as usize;
     let width = image.width as usize;
     let mut ltp = false;
     for y in 0..image.height as usize {
+        work::step(1);
         let row = y * stride;
         if tpgdon {
             ltp ^= state.decode(&mut gb_stats[sltp_cx])? != 0;

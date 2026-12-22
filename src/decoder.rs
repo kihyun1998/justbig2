@@ -12,10 +12,12 @@ use crate::halftone::{self, PatternDict};
 use crate::header::{FileHeader, Organization};
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::mmr;
-use crate::page::{Page, PageState, UNKNOWN_HEIGHT};
+use crate::page::{Page, UNKNOWN_HEIGHT};
 use crate::segment::{RegionSegmentInfo, SegmentHeader, SegmentType, UNKNOWN_DATA_LENGTH};
+use crate::store::{Pages, Segments, Unread};
 use crate::symbol_dict::{self, SymbolDict};
 use crate::text::{self, TextRegionParams};
+use crate::work::{Allowance, Limits};
 
 #[cfg(test)]
 std::thread_local! {
@@ -44,23 +46,16 @@ pub struct StoredSegment {
     pub pattern_dict: Option<PatternDict>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct DecodedPage {
-    page: Page,
-    last_row_modified: Option<u64>,
-    region_since_end_row: bool,
-}
-
 /// Top-level JBIG2 decoder context.
 pub struct Decoder {
     pub(crate) state: DecoderState,
-    pub(crate) buf: Vec<u8>,
-    pub(crate) segments: Vec<StoredSegment>,
+    pub(crate) buf: Unread,
+    pub(crate) segments: Segments,
     pub(crate) segment_index: usize,
-    pub(crate) pages: Vec<DecodedPage>,
+    pub(crate) pages: Pages,
     pub(crate) error: Option<Jbig2Error>,
     pub(crate) file_header: Option<FileHeader>,
-    pub(crate) global_segments: Vec<StoredSegment>,
+    pub(crate) global_segments: Segments,
     pub(crate) budget: Budget,
     pub(crate) end_scanned_to: usize,
 }
@@ -99,13 +94,13 @@ impl Decoder {
     fn start(state: DecoderState, budget: Budget) -> Self {
         Decoder {
             state,
-            buf: Vec::new(),
-            segments: Vec::new(),
+            buf: Unread::default(),
+            segments: Segments::default(),
             segment_index: 0,
-            pages: Vec::new(),
+            pages: Pages::default(),
             error: None,
             file_header: None,
-            global_segments: Vec::new(),
+            global_segments: Segments::default(),
             budget,
             end_scanned_to: 0,
         }
@@ -123,7 +118,7 @@ impl Decoder {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
-        self.buf.extend_from_slice(data);
+        self.buf.push(data);
         let processed = self.process();
         self.keep_error(processed)
     }
@@ -169,13 +164,7 @@ impl Decoder {
 
     /// Get the next completed page, if any.
     pub fn page_out(&mut self) -> Option<Jbig2Image> {
-        for DecodedPage { page, .. } in &mut self.pages {
-            if page.state == PageState::Complete {
-                page.state = PageState::Returned;
-                return page.image.clone();
-            }
-        }
-        None
+        self.pages.hand_out()?.image.clone()
     }
 
     /// Load global segment data (e.g., from a PDF JBIG2Globals stream).
@@ -208,7 +197,7 @@ impl Decoder {
     /// then reuse with each decoder. The segments are not charged to this
     /// decoder's limit.
     pub fn set_global_segments(&mut self, segments: Vec<StoredSegment>) {
-        self.global_segments = segments;
+        self.global_segments = Segments::already_decoded(segments);
     }
 
     /// Parse global data and return the resulting segments for caching.
@@ -232,7 +221,7 @@ impl Decoder {
 
     fn into_segments(mut self, globals_data: &[u8]) -> Result<Vec<StoredSegment>> {
         self.write(globals_data)?;
-        Ok(self.segments)
+        Ok(self.segments.into_list())
     }
 
     fn end_input(&mut self) -> Result<()> {
@@ -240,15 +229,13 @@ impl Decoder {
             self.state,
             DecoderState::SequentialBody | DecoderState::RandomBodies
         );
-        if inside_a_segment && self.has_open_page() {
+        if inside_a_segment && self.pages.first_open().is_some() {
             return Err(Jbig2Error::InvalidData(
                 "input ends inside a segment while a page is open".into(),
             ));
         }
-        for index in 0..self.pages.len() {
-            if self.pages[index].page.state == PageState::New {
-                self.end_page(index)?;
-            }
+        while let Some(index) = self.pages.first_open() {
+            self.end_page(index)?;
         }
         self.buf.clear();
         self.state = DecoderState::Eof;
@@ -275,10 +262,10 @@ impl Decoder {
     }
 
     fn read_file_header(&mut self) -> Result<bool> {
-        let Some((header, used)) = FileHeader::parse(&self.buf)? else {
+        let Some((header, used)) = FileHeader::parse(self.buf.unread())? else {
             return Ok(false);
         };
-        self.buf.drain(..used);
+        self.buf.skip(used);
         self.state = match header.organization {
             Organization::Sequential => DecoderState::SequentialHeader,
             Organization::RandomAccess => DecoderState::RandomHeaders,
@@ -288,17 +275,18 @@ impl Decoder {
     }
 
     fn read_segment_header(&mut self) -> Result<bool> {
-        let Some((header, used)) = SegmentHeader::parse(&self.buf)? else {
+        let Some((header, used)) = SegmentHeader::parse(self.buf.unread())? else {
             return Ok(false);
         };
-        self.buf.drain(..used);
+        self.buf.skip(used);
         let end_of_file = header.seg_type == Some(SegmentType::EndOfFile);
-        self.segments.push(StoredSegment {
+        let segment = StoredSegment {
             header,
             data: Vec::new(),
             symbol_dict: None,
             pattern_dict: None,
-        });
+        };
+        self.segments.push(segment, used);
         if self.state == DecoderState::SequentialHeader {
             self.state = DecoderState::SequentialBody;
         } else if end_of_file {
@@ -319,11 +307,11 @@ impl Decoder {
             },
             length => length as usize,
         };
-        if self.buf.len() < length {
+        if self.buf.unread().len() < length {
             return Ok(false);
         }
         self.end_scanned_to = 0;
-        self.segments[self.segment_index].data = self.buf.drain(..length).collect();
+        self.segments[self.segment_index].data = self.buf.take(length);
         let index = self.segment_index;
         self.segment_index += 1;
         self.dispatch_segment(index)?;
@@ -334,15 +322,15 @@ impl Decoder {
     }
 
     fn scan_for_end_sequence(&mut self) -> Option<usize> {
-        let (params, at_flags) = GenericRegionParams::parse(*self.buf.get(17)?);
+        let unread = self.buf.unread();
+        let (params, at_flags) = GenericRegionParams::parse(*unread.get(17)?);
         let end_sequence = if params.mmr {
             [0x00, 0x00]
         } else {
             [0xFF, 0xAC]
         };
         let from = self.end_scanned_to.max(18 + at_flags);
-        let found = self
-            .buf
+        let found = unread
             .get(from..)
             .and_then(|rest| rest.windows(2).position(|pair| pair == end_sequence));
         match found {
@@ -351,7 +339,7 @@ impl Decoder {
                 Some(self.end_scanned_to + END_BYTES)
             }
             None => {
-                self.end_scanned_to = from.max(self.buf.len().saturating_sub(1));
+                self.end_scanned_to = from.max(unread.len().saturating_sub(1));
                 None
             }
         }
@@ -441,8 +429,8 @@ impl Decoder {
                 "page information segment not associated with a page".into(),
             ));
         }
-        match self.pages.iter().find(|entry| entry.page.number == number) {
-            Some(entry) if entry.page.state == PageState::New => return Ok(()),
+        match self.pages.find(number) {
+            Some(index) if self.pages.is_open(index) => return Ok(()),
             Some(_) => {
                 return Err(Jbig2Error::InvalidData(
                     "page information segment for a page after its end of page".into(),
@@ -452,18 +440,8 @@ impl Decoder {
         }
         let mut page = Page::new();
         page.parse_info_with_budget(number, &self.segments[seg_idx].data, &mut self.budget)?;
-        self.pages.push(DecodedPage {
-            page,
-            last_row_modified: None,
-            region_since_end_row: false,
-        });
+        self.pages.begin(page);
         Ok(())
-    }
-
-    fn has_open_page(&self) -> bool {
-        self.pages
-            .iter()
-            .any(|entry| entry.page.state == PageState::New)
     }
 
     fn open_page(&self, number: u32) -> Result<usize> {
@@ -473,8 +451,8 @@ impl Decoder {
             ));
         }
         self.pages
-            .iter()
-            .position(|entry| entry.page.number == number && entry.page.state == PageState::New)
+            .find(number)
+            .filter(|&index| self.pages.is_open(index))
             .ok_or_else(|| {
                 Jbig2Error::InvalidData(
                     "segment associated with a page outside its page information and end of page"
@@ -527,7 +505,7 @@ impl Decoder {
     }
 
     fn end_page(&mut self, index: usize) -> Result<()> {
-        let entry = &mut self.pages[index];
+        let entry = &self.pages[index];
         if entry.page.height == UNKNOWN_HEIGHT
             && entry.page.end_row.is_some()
             && entry.region_since_end_row
@@ -536,11 +514,11 @@ impl Decoder {
                 "region segment between the last end of stripe and the end of page".into(),
             ));
         }
-        entry.page.try_complete(&mut self.budget)
+        self.pages.complete(index, &mut self.budget)
     }
 
     fn end_file(&mut self) -> Result<()> {
-        if self.has_open_page() {
+        if self.pages.first_open().is_some() {
             return Err(Jbig2Error::InvalidData(
                 "end of file segment before a page's end of page".into(),
             ));
@@ -599,6 +577,7 @@ impl Decoder {
             ));
         }
         params.set_gbat(&data[18..offset]);
+        params.tpgdon &= rsi.width != 0;
         let unknown_length = self.segments[seg_idx].header.data_length == UNKNOWN_DATA_LENGTH;
         let (region_data, height) = if unknown_length {
             let after_coded = if params.mmr {
@@ -644,14 +623,23 @@ impl Decoder {
         self.draw_region(page, &image, &rsi, op)
     }
 
+    fn allowance(&self, seg_idx: usize) -> Allowance {
+        Allowance::for_segment(self.segments.length(seg_idx))
+    }
+
     fn decode_symbol_dictionary(&mut self, seg_idx: usize) -> Result<()> {
+        let allowance = self.allowance(seg_idx);
         let segment = &self.segments[seg_idx];
         let input = referred_symbol_dicts(
             &self.segments,
             &self.global_segments,
             &segment.header.referred_to_segments,
         );
-        let dict = symbol_dict::decode_symbol_dictionary(&segment.data, &input, &mut self.budget)?;
+        let limits = &mut Limits {
+            budget: &mut self.budget,
+            allowance,
+        };
+        let dict = symbol_dict::decode_symbol_dictionary(&segment.data, &input, limits)?;
         self.segments[seg_idx].symbol_dict = Some(dict);
         Ok(())
     }
@@ -669,6 +657,7 @@ impl Decoder {
     }
 
     fn decode_immediate_halftone(&mut self, seg_idx: usize, page: usize) -> Result<()> {
+        let allowance = self.allowance(seg_idx);
         let segment = &self.segments[seg_idx];
         let data = &segment.data;
         if data.len() < 17 {
@@ -688,17 +677,17 @@ impl Decoder {
                 "halftone region not referring to exactly one pattern dictionary".into(),
             )
         })?;
-        let image = halftone::decode_halftone_bitmap(
-            &data[17..],
-            rsi.width,
-            rsi.height,
-            pdict,
-            &mut self.budget,
-        )?;
+        let limits = &mut Limits {
+            budget: &mut self.budget,
+            allowance,
+        };
+        let image =
+            halftone::decode_halftone_bitmap(&data[17..], rsi.width, rsi.height, pdict, limits)?;
         self.draw_region(page, &image, &rsi, op)
     }
 
     fn decode_immediate_text(&mut self, seg_idx: usize, page: usize) -> Result<()> {
+        let allowance = self.allowance(seg_idx);
         let data = &self.segments[seg_idx].data;
         if data.len() < 17 {
             return Err(Jbig2Error::InvalidData(
@@ -718,7 +707,11 @@ impl Decoder {
         let region_data = &data[17 + offset..];
         let sbnumsyms = symbol_dict::total_symbols(&dict_refs)?;
 
-        let mut image = Jbig2Image::try_new(rsi.width, rsi.height, &mut self.budget)?;
+        let limits = &mut Limits {
+            budget: &mut self.budget,
+            allowance,
+        };
+        let mut image = Jbig2Image::try_new(rsi.width, rsi.height, limits.budget)?;
 
         if params.sbhuff {
             text::decode_huffman_text_region(
@@ -728,17 +721,12 @@ impl Decoder {
                 &mut image,
                 &dict_refs,
                 sbnumsyms,
-                &mut self.budget,
+                limits,
             )?;
         } else {
             let mut state = ArithState::new(region_data)?;
-            text::decode_text_region_with_budget(
-                &params,
-                &mut state,
-                &mut image,
-                &dict_refs,
-                sbnumsyms,
-                &mut self.budget,
+            text::decode_text_region_within(
+                &params, &mut state, &mut image, &dict_refs, sbnumsyms, limits,
             )?;
         }
 
@@ -751,8 +739,8 @@ const ROW_COUNT_BYTES: usize = 4;
 const END_BYTES: usize = END_SEQUENCE_BYTES + ROW_COUNT_BYTES;
 
 fn referred_symbol_dicts<'a>(
-    segments: &'a [StoredSegment],
-    global_segments: &'a [StoredSegment],
+    segments: &'a Segments,
+    global_segments: &'a Segments,
     referred: &[u32],
 ) -> Vec<&'a SymbolDict> {
     referred
@@ -763,14 +751,13 @@ fn referred_symbol_dicts<'a>(
 }
 
 fn referred_segment<'a>(
-    segments: &'a [StoredSegment],
-    global_segments: &'a [StoredSegment],
+    segments: &'a Segments,
+    global_segments: &'a Segments,
     number: u32,
 ) -> Option<&'a StoredSegment> {
     segments
-        .iter()
-        .chain(global_segments)
-        .find(|s| s.header.number == number)
+        .find(number)
+        .or_else(|| global_segments.find(number))
 }
 
 fn compose_op(op: u8) -> Result<ComposeOp> {

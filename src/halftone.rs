@@ -12,6 +12,7 @@ use crate::error::{Jbig2Error, Result};
 use crate::generic;
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::mmr;
+use crate::work::{self, Allowance, Limits};
 
 /// A pattern dictionary — array of pattern tile images.
 #[derive(Debug, Clone)]
@@ -299,6 +300,10 @@ impl HalftoneRegionParams {
 /// number of patterns in `pdict`: ITU-T T.88 6.6.5.2 gives no pattern for it.
 /// Both are checked before `image` is written, so a refused region leaves it
 /// as it was.
+///
+/// Never fails with [`Jbig2Error::ExcessiveWork`], which depends on the size
+/// of a segment: what is drawn here is bounded only by HGW, HGH and the
+/// patterns' size.
 pub fn decode_halftone_region(
     params: &HalftoneRegionParams,
     image: &mut Jbig2Image,
@@ -312,7 +317,8 @@ pub fn decode_halftone_region(
     if grid.iter().any(|column| column.len() < hgh) {
         return Err(too_few());
     }
-    render(params, image, pdict, |ng, mg| grid[ng][mg])
+    let allowance = &mut Allowance::unlimited();
+    render(params, image, pdict, allowance, |ng, mg| grid[ng][mg])
 }
 
 pub(crate) fn decode_halftone_bitmap(
@@ -320,9 +326,10 @@ pub(crate) fn decode_halftone_bitmap(
     width: u32,
     height: u32,
     pdict: &PatternDict,
-    budget: &mut Budget,
+    limits: &mut Limits,
 ) -> Result<Jbig2Image> {
     let (params, header) = HalftoneRegionParams::parse(data)?;
+    let Limits { budget, allowance } = limits;
     let mut region = Jbig2Image::try_new(width, height, budget)?;
     let skip = if params.henableskip {
         Some(skip_mask(&params, &region, pdict, budget)?)
@@ -333,7 +340,10 @@ pub(crate) fn decode_halftone_bitmap(
     let bpp = usize::BITS - patterns.saturating_sub(1).leading_zeros();
     let gray = decode_gray_scale_image(&params, bpp, skip.as_ref(), &data[header..], budget)?;
     let hgw = params.hgw as usize;
-    render(&params, &mut region, pdict, |ng, mg| gray[mg * hgw + ng])?;
+    allowance.extend(region.data.len());
+    render(&params, &mut region, pdict, allowance, |ng, mg| {
+        gray[mg * hgw + ng]
+    })?;
     Ok(region)
 }
 
@@ -346,19 +356,26 @@ fn skip_mask(
     let mut skip = Jbig2Image::try_new(params.hgw, params.hgh, budget)?;
     let (width, height) = (i64::from(region.width), i64::from(region.height));
     let (hpw, hph) = (i64::from(pdict.hpw), i64::from(pdict.hph));
-    for mg in 0..params.hgh {
-        for ng in 0..params.hgw {
-            let (x, y) = grid_position(params, ng.into(), mg.into());
-            if x + hpw <= 0 || x >= width || y + hph <= 0 || y >= height {
-                skip.set_pixel(ng, mg, 1);
-            }
+    for (ng, mg) in grid_indices(params) {
+        let (x, y) = grid_position(params, ng, mg);
+        if x + hpw <= 0 || x >= width || y + hph <= 0 || y >= height {
+            skip.set_pixel(ng, mg, 1);
         }
     }
     Ok(skip)
 }
 
-fn grid_position(params: &HalftoneRegionParams, ng: u64, mg: u64) -> (i64, i64) {
-    let (ng, mg) = (ng as i64, mg as i64);
+fn grid_indices(params: &HalftoneRegionParams) -> impl Iterator<Item = (u32, u32)> {
+    let hgw = params.hgw;
+    let rows = if hgw == 0 { 0 } else { params.hgh };
+    (0..rows).flat_map(move |mg| {
+        work::step(1);
+        (0..hgw).map(move |ng| (ng, mg))
+    })
+}
+
+fn grid_position(params: &HalftoneRegionParams, ng: u32, mg: u32) -> (i64, i64) {
+    let (ng, mg) = (i64::from(ng), i64::from(mg));
     let (hrx, hry) = (i64::from(params.hrx), i64::from(params.hry));
     let x = (i64::from(params.hgx) + mg * hry + ng * hrx) >> 8;
     let y = (i64::from(params.hgy) + mg * hrx - ng * hry) >> 8;
@@ -369,23 +386,21 @@ fn render(
     params: &HalftoneRegionParams,
     image: &mut Jbig2Image,
     pdict: &PatternDict,
+    allowance: &mut Allowance,
     gray: impl Fn(usize, usize) -> u32,
 ) -> Result<()> {
-    let (hgw, hgh) = (params.hgw as usize, params.hgh as usize);
-    let positions = || (0..hgh).flat_map(move |mg| (0..hgw).map(move |ng| (ng, mg)));
-    if positions().any(|(ng, mg)| {
-        usize::try_from(gray(ng, mg)).map_or(true, |index| index >= pdict.patterns.len())
-    }) {
+    let pattern = |ng: u32, mg: u32| gray(ng as usize, mg as usize) as usize;
+    if grid_indices(params).any(|(ng, mg)| pattern(ng, mg) >= pdict.patterns.len()) {
         return Err(Jbig2Error::InvalidData(
             "gray-scale value past the last pattern".into(),
         ));
     }
 
     image.clear(u8::from(params.hdefpixel));
-    for (ng, mg) in positions() {
-        let (x, y) = grid_position(params, ng as u64, mg as u64);
-        let pattern = &pdict.patterns[gray(ng, mg) as usize];
-        image.compose(pattern, x, y, params.hcombop)?;
+    for (ng, mg) in grid_indices(params) {
+        let (x, y) = grid_position(params, ng, mg);
+        let pattern = &pdict.patterns[pattern(ng, mg)];
+        image.compose_within(pattern, x, y, params.hcombop, allowance)?;
     }
     Ok(())
 }

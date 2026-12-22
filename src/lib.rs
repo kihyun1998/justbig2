@@ -36,8 +36,10 @@ pub mod mmr;
 pub mod page;
 pub mod refinement;
 pub mod segment;
+mod store;
 pub mod symbol_dict;
 pub mod text;
+mod work;
 
 // --- Public API re-exports ---
 

@@ -63,22 +63,27 @@ aggregate symbols is in `text-region-decoding.md`.
   (in Huffman coding, an empty collective bitmap whose BMSIZE bytes are
   skipped).
 
-## Two limits no clause states
+## Three limits no clause states
 
-The run-wide rule is to refuse only what a T.88 clause forbids. These two
-limits are the exceptions, each the maintainer's choice over a loop with no
-end (#19):
+The run-wide rule is to refuse only what a T.88 clause forbids. These limits
+are exceptions, each the maintainer's choice: the first two over a loop with
+no end (#19), the third over drawing the input does not bound (#24).
 
 - **Export runs.** 6.5.10 reads run lengths until they cover SDNUMINSYMS +
   SDNUMNEWSYMS symbols. A run of 0 covers none, so data that codes runs of 0
   without end never ends the loop. Huffman data past its end reads as
   0-bits, and in Table B.1 the code `00000` is 0, so a truncated Huffman
   dictionary ran without end (measured in #19). The decoder reads at most
-  SDNUMINSYMS + SDNUMNEWSYMS + 1 runs; one more is `InvalidData`. That many
-  runs can export any subset of the symbols: one run per symbol,
-  alternating, plus the leading run of 0 when the first symbol is exported.
-  `a_truncated_huffman_dictionary_ends_with_invalid_data` and
-  `export_runs_are_limited_to_the_symbols_and_one` hold it.
+  min(SDNUMINSYMS + SDNUMNEWSYMS, 2 × SDNUMEXSYMS) + 1 runs; one more is
+  `InvalidData`. That many runs can export any subset of SDNUMEXSYMS symbols.
+  Runs alternate between symbols not exported and exported: each exporting
+  run needs one run before it, and one run may follow the last; and no
+  subset needs more than one run per symbol plus the leading run of 0 when the
+  first symbol is exported. The bound by SDNUMEXSYMS is #24's: without it, a
+  dictionary of many symbols that exports few still read a run for each of
+  them. `a_truncated_huffman_dictionary_ends_with_invalid_data`,
+  `export_runs_are_limited_to_the_symbols_and_one` and
+  `export_runs_are_limited_to_what_the_exported_symbols_need` hold it.
 - **Height classes.** 6.5.5 step 4 decodes height classes until
   SDNUMNEWSYMS symbols are decoded, and a class of no symbol decodes none.
   Arithmetic data that ends after a class of HCDH 0 and an OOB DW goes on
@@ -90,6 +95,9 @@ end (#19):
   one symbol, so that many classes hold any dictionary with at most one
   empty class, and more where classes hold several symbols. `height_classes_are_limited_to_sdnumnewsyms_and_one` and its
   Huffman twin hold it.
+- **Drawing.** The aggregate symbols of one dictionary segment share one
+  allowance of bytes drawn and of symbol instances; passing it is
+  `ExcessiveWork` (`bounded-work.md`).
 
 ## What the budget counts
 

@@ -34,6 +34,18 @@ callers in `src/page.rs`, `src/text.rs` and `src/halftone.rs`; issue #6).
   at the page keeps the result inside the buffer 8.2 defines, and is the
   maintainer's decision (#6) above.
 
+## Combining bytes
+
+- `compose` combines whole bytes of the destination row with the source row
+  shifted to the same alignment; the first and the last byte of the overlap
+  are combined under a mask, so pixels outside the overlap and the padding
+  bits at the end of a row keep their values (#24).
+- `compose_combines_each_pixel_of_the_overlap_and_no_other_bit` compares it
+  with a pixel-by-pixel combination over 20,000 random cases for each operator,
+  sizes, offsets and clipping included.
+- `compose_within` is the same with the allowance of the segment that draws
+  (`bounded-work.md`, *The allowance of a segment*).
+
 ## A page of unknown height
 
 - A page whose height is `0xFFFFFFFF` grows to hold the rows a region

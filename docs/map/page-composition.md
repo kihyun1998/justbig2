@@ -8,9 +8,12 @@ sets, hands each to the page it belongs to, and builds that page's buffer
 input*, which also rests on ISO 32000-1:2008 7.4.7 (#28).
 
 The decoder refuses, as `InvalidData`, only what a T.88 clause forbids, and
-each refusal below names its clause. The one exception is input that ends
-inside a segment while a page is open, which the maintainer decided (#28). A requirement T.88 states that the
-decoder does not check is under *Not checked*, with its clause. Where T.88
+each refusal below names its clause. The one exception here is input that ends
+inside a segment while a page is open, which the maintainer decided (#28). The
+exceptions outside this note are the limits of `symbol-dictionary-decoding.md`
+and the drawing allowance of `bounded-work.md`, which has an error of its own,
+`ExcessiveWork` (#24). A requirement T.88 states that the decoder does not
+check is under *Not checked*, with its clause. Where T.88
 says nothing, the choice and its reason are written where it applies. This
 rule is the maintainer's (#18).
 

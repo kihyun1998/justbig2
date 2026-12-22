@@ -1,8 +1,10 @@
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
+use crate::work::{self, Allowance};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeOp {
@@ -144,47 +146,135 @@ impl Jbig2Image {
     /// The part of `src` that falls outside this image is clipped; a `src`
     /// entirely outside it leaves the image unchanged.
     pub fn compose(&mut self, src: &Jbig2Image, dx: i64, dy: i64, op: ComposeOp) -> Result<()> {
-        let columns = overlap(dx, src.width, self.width);
-        let rows = overlap(dy, src.height, self.height);
-        let ((src_x_start, dst_x_start, copy_w), (src_y_start, dst_y_start, copy_h)) =
-            match (columns, rows) {
-                (Some(columns), Some(rows)) => (columns, rows),
-                _ => return Ok(()),
-            };
+        self.compose_within(src, dx, dy, op, &mut Allowance::unlimited())
+    }
 
-        for row in 0..copy_h {
-            for col in 0..copy_w {
-                let sv = src.get_pixel(src_x_start + col, src_y_start + row);
-                let sx = dst_x_start + col;
-                let sy = dst_y_start + row;
-                let dv = self.get_pixel(sx, sy);
-                let result = match op {
-                    ComposeOp::Or => dv | sv,
-                    ComposeOp::And => dv & sv,
-                    ComposeOp::Xor => dv ^ sv,
-                    ComposeOp::Xnor => (dv ^ sv) ^ 1,
-                    ComposeOp::Replace => sv,
-                };
-                self.set_pixel(sx, sy, result);
-            }
+    pub(crate) fn compose_within(
+        &mut self,
+        src: &Jbig2Image,
+        dx: i64,
+        dy: i64,
+        op: ComposeOp,
+        allowance: &mut Allowance,
+    ) -> Result<()> {
+        let (Some(columns), Some(rows)) = (
+            Overlap::new(dx, src.width, self.width),
+            Overlap::new(dy, src.height, self.height),
+        ) else {
+            return Ok(());
+        };
+        allowance.draw(rows.length as u64 * columns.bytes().len() as u64)?;
+        match op {
+            ComposeOp::Or => self.combine(src, &columns, &rows, |d, s| d | s),
+            ComposeOp::And => self.combine(src, &columns, &rows, |d, s| d & s),
+            ComposeOp::Xor => self.combine(src, &columns, &rows, |d, s| d ^ s),
+            ComposeOp::Xnor => self.combine(src, &columns, &rows, |d, s| !(d ^ s)),
+            ComposeOp::Replace => self.combine(src, &columns, &rows, |_, s| s),
         }
         Ok(())
     }
+
+    fn combine(
+        &mut self,
+        src: &Jbig2Image,
+        columns: &Overlap,
+        rows: &Overlap,
+        op: impl Fn(u8, u8) -> u8,
+    ) {
+        let bytes = columns.bytes();
+        let last = bytes.len() - 1;
+        let first_mask = 0xFF >> (columns.dst % 8);
+        let last_mask = 0xFF << (7 - (columns.dst + columns.length - 1) % 8);
+        let (dst_stride, src_stride) = (self.stride as usize, src.stride as usize);
+        for row in 0..rows.length {
+            work::step(bytes.len());
+            let dst_row = &mut self.data[(rows.dst + row) * dst_stride..][bytes.clone()];
+            let src_row = &src.data[(rows.src + row) * src_stride..][..src_stride];
+            let aligned = Aligned::new(src_row, columns);
+            let masked = |d: u8, s: u8, mask: u8| d & !mask | op(d, s) & mask;
+            if last == 0 {
+                dst_row[0] = masked(dst_row[0], aligned.byte(0), first_mask & last_mask);
+                continue;
+            }
+            dst_row[0] = masked(dst_row[0], aligned.byte(0), first_mask);
+            dst_row[last] = masked(dst_row[last], aligned.byte(last), last_mask);
+            aligned.combine_whole_bytes(&mut dst_row[1..last], &op);
+        }
+    }
 }
 
-fn overlap(offset: i64, src_len: u32, dst_len: u32) -> Option<(u32, u32, u32)> {
-    let start = offset.max(0);
-    let end = offset
-        .saturating_add(i64::from(src_len))
-        .min(i64::from(dst_len));
-    if start >= end {
-        return None;
+struct Overlap {
+    src: usize,
+    dst: usize,
+    length: usize,
+}
+
+impl Overlap {
+    fn new(offset: i64, src_len: u32, dst_len: u32) -> Option<Self> {
+        let start = offset.max(0);
+        let end = offset
+            .saturating_add(i64::from(src_len))
+            .min(i64::from(dst_len));
+        if start >= end {
+            return None;
+        }
+        Some(Overlap {
+            src: usize::try_from(start - offset).ok()?,
+            dst: usize::try_from(start).ok()?,
+            length: usize::try_from(end - start).ok()?,
+        })
     }
-    Some((
-        u32::try_from(start - offset).ok()?,
-        u32::try_from(start).ok()?,
-        u32::try_from(end - start).ok()?,
-    ))
+
+    fn bytes(&self) -> Range<usize> {
+        self.dst / 8..(self.dst + self.length - 1) / 8 + 1
+    }
+}
+
+struct Aligned<'a> {
+    src_row: &'a [u8],
+    before: usize,
+    from: usize,
+    shift: usize,
+}
+
+impl<'a> Aligned<'a> {
+    fn new(src_row: &'a [u8], columns: &Overlap) -> Self {
+        let dst_bit = columns.dst % 8;
+        let before = usize::from(columns.src < dst_bit);
+        let bit = columns.src + 8 * before - dst_bit;
+        Aligned {
+            src_row,
+            before,
+            from: bit / 8,
+            shift: bit % 8,
+        }
+    }
+
+    fn byte(&self, index: usize) -> u8 {
+        let at = |index: usize| {
+            index
+                .checked_sub(self.before)
+                .and_then(|index| self.src_row.get(index))
+                .copied()
+                .unwrap_or(0)
+        };
+        let pair = u16::from_be_bytes([at(self.from + index), at(self.from + index + 1)]);
+        (pair << self.shift).to_be_bytes()[0]
+    }
+
+    fn combine_whole_bytes(&self, dst: &mut [u8], op: impl Fn(u8, u8) -> u8) {
+        let src = &self.src_row[self.from + 1 - self.before..];
+        if self.shift == 0 {
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d = op(*d, s);
+            }
+        } else {
+            for (d, pair) in dst.iter_mut().zip(src.windows(2)) {
+                let pair = u16::from_be_bytes([pair[0], pair[1]]);
+                *d = op(*d, (pair << self.shift).to_be_bytes()[0]);
+            }
+        }
+    }
 }
 
 fn layout(width: u32, height: u32) -> Result<(u32, usize)> {

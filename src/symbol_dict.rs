@@ -17,6 +17,7 @@ use crate::image::{ComposeOp, Jbig2Image};
 use crate::mmr;
 use crate::refinement::{self, Refinement};
 use crate::text::{self, ArithmeticText, RefCorner, TextContexts, TextRegionParams};
+use crate::work::{self, Limits};
 
 /// A symbol dictionary — an array of glyph images.
 #[derive(Debug, Clone)]
@@ -194,7 +195,7 @@ impl SymbolDictParams {
 pub(crate) fn decode_symbol_dictionary(
     segment: &[u8],
     input: &[&SymbolDict],
-    budget: &mut Budget,
+    limits: &mut Limits,
 ) -> Result<SymbolDict> {
     let (mut params, flags, offset) = SymbolDictParams::parse_with_flags(segment)
         .ok_or_else(|| Jbig2Error::InvalidData("symbol dictionary segment too short".into()))?;
@@ -221,15 +222,16 @@ pub(crate) fn decode_symbol_dictionary(
     };
     params.sdnuminsyms = total_symbols(input)?;
     let n_input = params.sdnuminsyms;
+    let input = &SymbolTable::new(input);
     let n_all = n_input.checked_add(params.sdnumnewsyms).ok_or_else(|| {
         Jbig2Error::InvalidData("SDNUMINSYMS + SDNUMNEWSYMS overflows u32".into())
     })?;
-    budget.charge_slots::<Option<Jbig2Image>>(
+    limits.budget.charge_slots::<Option<Jbig2Image>>(
         params.sdnumnewsyms,
         "symbol dictionary size overflows",
     )?;
     let mut new: Vec<Option<Jbig2Image>> = Vec::with_capacity(params.sdnumnewsyms as usize);
-    let mut exported = SymbolDict::try_new(params.sdnumexsyms, budget)?;
+    let mut exported = SymbolDict::try_new(params.sdnumexsyms, limits.budget)?;
     let data = &segment[offset..];
 
     let mut count: u32 = 0;
@@ -241,7 +243,7 @@ pub(crate) fn decode_symbol_dictionary(
         }
         let symbol = match i.checked_sub(n_input) {
             None => {
-                let symbol = text::concatenated(input, i).ok_or_else(|| {
+                let symbol = input.glyph(i).ok_or_else(|| {
                     Jbig2Error::InvalidData("exported input symbol is empty".into())
                 })?;
                 let mut copy = Jbig2Image::try_new(symbol.width, symbol.height, budget)?;
@@ -258,18 +260,19 @@ pub(crate) fn decode_symbol_dictionary(
     };
     match tables {
         Some(tables) => {
-            let end = huffman_symbols(&params, data, &tables, &mut new, budget)?;
+            let end = huffman_symbols(&params, data, &tables, &mut new, limits.budget)?;
             let mut reader = HuffmanState::new(data.get(end..).unwrap_or_default());
             export_runs(
                 n_all,
+                params.sdnumexsyms,
                 || reader.get_number(&tables.exrunlength, "export run length"),
-                |i| take(i, &mut new, budget),
+                |i| take(i, &mut new, limits.budget),
             )?;
         }
         None if n_all == 0 => {}
         None => {
             let state = &mut ArithState::new(data)?;
-            let mut contexts = Contexts::new(&params, n_all, budget)?;
+            let mut contexts = Contexts::new(&params, n_all, limits.budget)?;
             arithmetic_symbols(
                 &params,
                 state,
@@ -277,13 +280,14 @@ pub(crate) fn decode_symbol_dictionary(
                 n_input,
                 &mut contexts,
                 &mut new,
-                budget,
+                limits,
             )?;
             let iaex = &mut contexts.iaex;
             export_runs(
                 n_all,
+                params.sdnumexsyms,
                 || text::number(iaex, state, "export run length"),
-                |i| take(i, &mut new, budget),
+                |i| take(i, &mut new, limits.budget),
             )?;
         }
     }
@@ -293,6 +297,35 @@ pub(crate) fn decode_symbol_dictionary(
         ));
     }
     Ok(exported)
+}
+
+pub(crate) struct SymbolTable<'a> {
+    dicts_by_end: Vec<(u64, &'a SymbolDict)>,
+}
+
+impl<'a> SymbolTable<'a> {
+    pub(crate) fn new(dicts: &[&'a SymbolDict]) -> Self {
+        let mut end = 0;
+        let dicts_by_end = dicts
+            .iter()
+            .map(|&dict| {
+                end += u64::from(dict.n_symbols());
+                (end, dict)
+            })
+            .collect();
+        SymbolTable { dicts_by_end }
+    }
+
+    pub(crate) fn glyph(&self, id: u32) -> Option<&'a Jbig2Image> {
+        let id = u64::from(id);
+        let at = self.dicts_by_end.partition_point(|&(end, _)| {
+            work::step(1);
+            end <= id
+        });
+        let &(end, dict) = self.dicts_by_end.get(at)?;
+        let from_end = u32::try_from(end - id).ok()?;
+        dict.glyph(dict.n_symbols().checked_sub(from_end)?)
+    }
 }
 
 pub(crate) fn total_symbols(dicts: &[&SymbolDict]) -> Result<u32> {
@@ -305,16 +338,19 @@ pub(crate) fn total_symbols(dicts: &[&SymbolDict]) -> Result<u32> {
 
 fn export_runs(
     n_all: u32,
+    exported: u32,
     mut run: impl FnMut() -> Result<i32>,
     mut take: impl FnMut(u32) -> Result<()>,
 ) -> Result<()> {
     let mut index: u32 = 0;
     let mut exporting = false;
+    let most_runs = u64::from(n_all).min(2 * u64::from(exported)) + 1;
     let mut runs: u64 = 0;
     while index < n_all {
-        if runs > u64::from(n_all) {
+        work::step(1);
+        if runs == most_runs {
             return Err(Jbig2Error::InvalidData(
-                "more export runs than the dictionary's symbols and one".into(),
+                "more export runs than exporting SDNUMEXSYMS symbols takes".into(),
             ));
         }
         runs += 1;
@@ -337,11 +373,11 @@ fn export_runs(
 fn arithmetic_symbols(
     params: &SymbolDictParams,
     state: &mut ArithState,
-    input: &[&SymbolDict],
+    input: &SymbolTable,
     n_input: u32,
     contexts: &mut Contexts,
     new: &mut Vec<Option<Jbig2Image>>,
-    budget: &mut Budget,
+    limits: &mut Limits,
 ) -> Result<()> {
     let mut height: u32 = 0;
     let mut classes: u64 = 0;
@@ -354,11 +390,11 @@ fn arithmetic_symbols(
             more_symbols(params, new.len())?;
             width = text::size(width, dw, "symbol")?;
             let bitmap = match &mut contexts.coding {
-                Coding::Direct(gb) => direct(params, state, width, height, gb, budget)?,
+                Coding::Direct(gb) => direct(params, state, width, height, gb, limits.budget)?,
                 Coding::RefinementAggregate(aggregate_contexts) => {
                     let (iaai, text_contexts) = &mut **aggregate_contexts;
                     let symbols = |id: u32| match id.checked_sub(n_input) {
-                        None => text::concatenated(input, id),
+                        None => input.glyph(id),
                         Some(j) => new.get(j as usize).and_then(Option::as_ref),
                     };
                     let dimensions = (width, height);
@@ -368,7 +404,7 @@ fn arithmetic_symbols(
                         symbols,
                         dimensions,
                         (iaai, text_contexts),
-                        budget,
+                        limits,
                     )?
                 }
             };
@@ -535,10 +571,10 @@ fn aggregate<'s>(
     symbols: impl Fn(u32) -> Option<&'s Jbig2Image>,
     (width, height): (u32, u32),
     (iaai, contexts): (&mut ArithIntCtx, &mut TextContexts),
-    budget: &mut Budget,
+    limits: &mut Limits,
 ) -> Result<Jbig2Image> {
     let instances = text::number(iaai, state, "number of symbol instances")?;
-    let mut bitmap = Jbig2Image::try_new(width, height, budget)?;
+    let mut bitmap = Jbig2Image::try_new(width, height, limits.budget)?;
     match instances {
         1 => {
             let id = contexts.iaid.decode(state)?;
@@ -574,7 +610,7 @@ fn aggregate<'s>(
                 sbrat: params.sdrat,
             };
             let mut coding = ArithmeticText { state, contexts };
-            text::decode_text(&region, &mut coding, &mut bitmap, symbols, budget)?;
+            text::decode_text(&region, &mut coding, &mut bitmap, symbols, limits)?;
         }
         _ => {
             return Err(Jbig2Error::InvalidData(

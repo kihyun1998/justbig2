@@ -106,6 +106,18 @@ they are set on.
 The functions without a limit still reject a bitmap of more than `u32::MAX`
 bytes as `Jbig2Error::InvalidData`.
 
+A few bytes can also ask for a lot of drawing: many symbols or patterns at one
+place. With or without a limit, a text region, halftone region or symbol
+dictionary segment fails with `Jbig2Error::ExcessiveWork` where it would draw
+more than 64 bytes, or place more than 8 symbol instances, for each byte of the
+segment and of the bitmaps it has drawn on so far. A region draws on one bitmap,
+a symbol dictionary on one for each symbol made of several instances, in the
+order it codes them. T.88 permits such a segment, so this refuses some valid
+streams.
+
+The limit is not a time limit. The time a decode can take grows with the limit
+you set, and a decode without a limit has no practical bound on its time.
+
 ### Streaming decoder
 
 ```rust

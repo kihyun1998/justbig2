@@ -161,6 +161,7 @@ use crate::generic::GenericRegionParams;
 use crate::image::ComposeOp;
 use crate::refinement::{refinement_stats_size, RefinementRegionParams};
 use crate::symbol_dict::decode_symbol_dictionary;
+use crate::work::{Allowance, Limits};
 
 pub(super) const FIGURE_H2: [&str; 8] = [
     "####.", "#...#", "#...#", "#...#", "####.", "#....", "#....", "#....",
@@ -255,8 +256,15 @@ pub(super) fn template_0() -> GenericRegionParams {
     }
 }
 
+pub(super) fn with_budget(budget: &mut Budget) -> Limits<'_> {
+    Limits {
+        budget,
+        allowance: Allowance::unlimited(),
+    }
+}
+
 fn decode(data: &[u8], input: &[&SymbolDict]) -> crate::Result<SymbolDict> {
-    decode_symbol_dictionary(data, input, &mut Budget::unlimited())
+    decode_symbol_dictionary(data, input, &mut with_budget(&mut Budget::unlimited()))
 }
 
 fn glyph_rows(dict: &SymbolDict, id: u32) -> Vec<String> {
@@ -612,6 +620,34 @@ fn export_runs_are_limited_to_the_symbols_and_one() {
     );
 }
 
+fn exporting_of_six_input_symbols(runs: &[i32], exported: u32) -> crate::Result<SymbolDict> {
+    let mut input = SymbolDict::new(6);
+    (0..6).for_each(|id| input.set_glyph(id, make_glyph(id + 1, 1, 0)));
+    let mut coder = Coder::new(0);
+    for &run in runs {
+        coder.int("IAEX", Some(run));
+    }
+    decode(
+        &segment_data(0, &TEMPLATE_0_AT, exported, 0, &coder.finish()),
+        &[&input],
+    )
+}
+
+#[test]
+fn export_runs_are_limited_to_what_the_exported_symbols_need() {
+    let alternating = exporting_of_six_input_symbols(&[1, 1, 1, 1, 2], 2).unwrap();
+    let widths = [0, 1].map(|id| alternating.glyph(id).unwrap().width);
+    assert_eq!(widths, [2, 4], "five runs for two symbols");
+    assert!(
+        is_invalid(exporting_of_six_input_symbols(&[1, 1, 1, 1, 1, 0, 1], 2)),
+        "seven runs for two symbols"
+    );
+    let every = exporting_of_six_input_symbols(&[0, 1, 0, 1, 0, 1, 0, 3], 6);
+    assert!(is_invalid(every), "eight runs for six symbols");
+    let every = exporting_of_six_input_symbols(&[0, 2, 0, 2, 0, 2], 6).unwrap();
+    assert_eq!(every.n_symbols(), 6);
+}
+
 #[test]
 fn a_truncated_huffman_dictionary_ends_with_invalid_data() {
     let mut data = annex_h_segment_data(2).to_vec();
@@ -730,7 +766,7 @@ fn a_dictionary_of_no_symbols_codes_nothing() {
 fn spent(data: &[u8], input: &[&SymbolDict]) -> usize {
     let limit = 1 << 20;
     let mut budget = Budget::new(limit);
-    decode_symbol_dictionary(data, input, &mut budget).unwrap();
+    decode_symbol_dictionary(data, input, &mut with_budget(&mut budget)).unwrap();
     limit - budget.remaining().unwrap()
 }
 

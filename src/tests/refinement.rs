@@ -260,7 +260,7 @@ fn annex_h1_text_region_refines_figure_h12_b_into_h2() {
     assert_eq!(iads.decode(&mut state).unwrap(), None);
 }
 
-fn encode_decisions(decisions: &[(usize, u8)], contexts: usize) -> Vec<u8> {
+pub(super) fn encode_decisions(decisions: &[(usize, u8)], contexts: usize) -> Vec<u8> {
     let mut encoder = MqEncoder::new();
     let mut stats = vec![0; contexts];
     for &(cx, d) in decisions {
@@ -344,7 +344,7 @@ fn template_pixels(params: &RefinementRegionParams) -> Vec<(Source, i64, i64)> {
     pixels
 }
 
-fn sltp_context(template: u8) -> usize {
+pub(super) fn sltp_context(template: u8) -> usize {
     let (region, reference) = &SLTP_FIGURES[usize::from(template)];
     figure_bits(region.concat().chars().chain(reference.concat().chars()))
 }
@@ -620,7 +620,7 @@ fn every_pixel_of_the_region_is_written() {
     }
 }
 
-fn params_with_grat(template: u8, grat: [i8; 4]) -> RefinementRegionParams {
+pub(super) fn params_with_grat(template: u8, grat: [i8; 4]) -> RefinementRegionParams {
     RefinementRegionParams {
         gr_template: template,
         reference: Jbig2Image::new(8, 4),

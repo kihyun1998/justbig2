@@ -3,6 +3,7 @@
 use crate::arith::{ArithCx, ArithState};
 use crate::error::{Jbig2Error, Result};
 use crate::image::Jbig2Image;
+use crate::work;
 
 use Pixel::{At, Fixed};
 use Source::{Reference, Region};
@@ -103,6 +104,9 @@ pub(crate) fn decode_refinement(
             "RA1 outside the field of T.88 Figure 7".into(),
         ));
     }
+    if image.width == 0 && !params.tpgron {
+        return Ok(());
+    }
     let context = Window::new(pixels);
     let tpgr = params.tpgron.then(|| Window::new(TPGR.into_iter()));
 
@@ -111,6 +115,7 @@ pub(crate) fn decode_refinement(
     let stride = image.stride as usize;
     let mut ltp = false;
     for y in 0..image.height as usize {
+        work::step(1);
         if params.tpgron {
             ltp ^= state.decode(&mut gr_stats[sltp_cx])? != 0;
         }

@@ -1,4 +1,6 @@
+use super::generic::{random_image, Rng};
 use crate::image::{ComposeOp, Jbig2Image};
+use crate::work::steps_of;
 
 // --- Step 1.2: 비트맵 기본 ---
 
@@ -177,7 +179,7 @@ fn compose_no_overlap() {
     assert!(dst.data.iter().all(|&b| b == 0));
 }
 
-fn black(width: u32, height: u32) -> Jbig2Image {
+pub(super) fn black(width: u32, height: u32) -> Jbig2Image {
     let mut img = Jbig2Image::new(width, height);
     img.clear(1);
     img
@@ -235,4 +237,82 @@ fn compose_src_larger_than_dst_covers_dst() {
     let mut dst = Jbig2Image::new(4, 4);
     dst.compose(&src, -2, -2, ComposeOp::Or).unwrap();
     assert_eq!(black_pixels(&dst).len(), 16);
+}
+
+const OPERATORS: [ComposeOp; 5] = [
+    ComposeOp::Or,
+    ComposeOp::And,
+    ComposeOp::Xor,
+    ComposeOp::Xnor,
+    ComposeOp::Replace,
+];
+
+fn composed_pixel_by_pixel(
+    dst: &Jbig2Image,
+    src: &Jbig2Image,
+    (dx, dy): (i64, i64),
+    op: ComposeOp,
+) -> Vec<u8> {
+    let mut expected = dst.clone();
+    for y in 0..src.height {
+        for x in 0..src.width {
+            let at = (i64::from(x) + dx, i64::from(y) + dy);
+            let (Ok(at_x), Ok(at_y)) = (u32::try_from(at.0), u32::try_from(at.1)) else {
+                continue;
+            };
+            let (d, s) = (dst.get_pixel(at_x, at_y), src.get_pixel(x, y));
+            let combined = match op {
+                ComposeOp::Or => d | s,
+                ComposeOp::And => d & s,
+                ComposeOp::Xor => d ^ s,
+                ComposeOp::Xnor => u8::from(d == s),
+                ComposeOp::Replace => s,
+            };
+            expected.set_pixel(at_x, at_y, combined);
+        }
+    }
+    expected.data
+}
+
+fn image_with_random_padding(rng: &mut Rng, width: u32, height: u32) -> Jbig2Image {
+    let mut image = random_image(rng, width, height);
+    if width % 8 != 0 {
+        let padding = 0xFF >> (width % 8);
+        for row in image.data.chunks_mut(image.stride as usize) {
+            *row.last_mut().unwrap() |= padding & rng.below(256) as u8;
+        }
+    }
+    image
+}
+
+#[test]
+fn compose_combines_each_pixel_of_the_overlap_and_no_other_bit() {
+    let mut rng = Rng(0x24);
+    for case in 0..20_000 {
+        let [dst_width, src_width] = [(); 2].map(|()| 1 + rng.below(40) as u32);
+        let [dst_height, src_height] = [(); 2].map(|()| 1 + rng.below(4) as u32);
+        let dst = image_with_random_padding(&mut rng, dst_width, dst_height);
+        let src = image_with_random_padding(&mut rng, src_width, src_height);
+        let dx = rng.below(u64::from(dst_width + src_width) + 1) as i64 - i64::from(src_width);
+        let dy = rng.below(u64::from(dst_height + src_height) + 1) as i64 - i64::from(src_height);
+        for op in OPERATORS {
+            let mut composed = dst.clone();
+            composed.compose(&src, dx, dy, op).unwrap();
+            assert_eq!(
+                composed.data,
+                composed_pixel_by_pixel(&dst, &src, (dx, dy), op),
+                "case {case}: {src_width}x{src_height} onto {dst_width}x{dst_height} \
+                 at ({dx}, {dy}), {op:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn compose_works_on_bytes() {
+    let src = black(1024, 100);
+    let mut dst = Jbig2Image::new(2048, 100);
+    let ((), steps) = steps_of(|| dst.compose(&src, 3, 0, ComposeOp::Or).unwrap());
+    let bytes_a_row_reaches = 129;
+    assert_eq!(steps, 100 * bytes_a_row_reaches);
 }

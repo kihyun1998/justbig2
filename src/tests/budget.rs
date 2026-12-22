@@ -459,7 +459,13 @@ fn striped_growth_leaves_the_rest_of_the_limit_to_later_regions() {
     );
 }
 
-fn referring_segment(number: u32, seg_type: u8, refers_to: u8, times: u32, data: &[u8]) -> Vec<u8> {
+pub(super) fn referring_segment(
+    number: u32,
+    seg_type: u8,
+    refers_to: u8,
+    times: u32,
+    data: &[u8],
+) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(&number.to_be_bytes());
     buf.push(seg_type);

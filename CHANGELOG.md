@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `Jbig2Error::ExcessiveWork`: a text region, halftone region or symbol dictionary segment is refused, with or without an allocation limit, where it would draw more than 64 bytes, or place more than 8 symbol instances, for each byte of the segment and of the bitmaps it has drawn on so far (one for a region; for a symbol dictionary, one for each symbol made of several instances, in the order it codes them). ITU-T T.88 permits such a segment, so a stream that decoded before can fail with this error. `text::decode_text_region()` and `halftone::decode_halftone_region()`, called directly, are given no segment and refuse none
+
+### Changed
+- A symbol dictionary with more export runs than the smaller of its number of symbols and 2 × SDNUMEXSYMS, plus one, is an `InvalidData` error; the limit was its number of symbols plus one. No choice of SDNUMEXSYMS symbols needs more runs, but a dictionary that codes extra runs of length 0, which ITU-T T.88 6.5.10 allows, can be refused where it was decoded
+- `Jbig2Image::compose()` combines bytes instead of single pixels, with the same result
+
+### Fixed
+- Short streams that kept the decoder running for seconds or minutes without allocating much: a bitmap of width 0 or a halftone grid of no columns with a large height, many small segments in one write, many open pages, and many references to segments or dictionaries. The measured times are in `docs/map/bounded-work.md`
+
 ## [0.3.1] - 2026-12-22
 
 ### Added
