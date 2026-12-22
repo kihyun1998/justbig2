@@ -142,20 +142,21 @@ let pixel = page.get_pixel(x, y);
 | Type | Segment | Status |
 |------|---------|--------|
 | 0 | Symbol Dictionary | Supported (arithmetic; Huffman with the standard tables and no refinement/aggregate coding) |
-| 4 | Intermediate Text Region | Not yet decoded (skipped) |
+| 4 | Intermediate Text Region | Not supported (`UnsupportedFeature`) |
 | 6, 7 | Text Region | Supported (arithmetic; Huffman with the standard tables; refinement included) |
 | 16 | Pattern Dictionary | Supported (arithmetic and MMR) |
-| 20 | Intermediate Halftone Region | Not yet decoded (skipped) |
+| 20 | Intermediate Halftone Region | Not supported (`UnsupportedFeature`) |
 | 22, 23 | Halftone Region | Supported (arithmetic and MMR) |
 | 36 | Intermediate Generic Region | Not supported (`UnsupportedFeature`) |
 | 38, 39 | Generic Region | Supported |
-| 40, 42, 43 | Refinement Region | Not yet decoded (skipped) |
+| 40, 42, 43 | Refinement Region | Not supported (`UnsupportedFeature`) |
 | 48 | Page Information | Supported |
 | 49, 50, 51 | End of Page/Stripe/File | Supported |
 | 52 | Profile | Skipped |
-| 53 | Code Table | Not yet decoded (skipped) |
+| 53 | Code Table | Skipped; a segment that selects a user-supplied table is an error (see [Limitations](#limitations)) |
 | 54 | Color Palette | Not supported (`UnsupportedFeature`) |
 | 62 | Extension | Skipped; one marked necessary is an error (`docs/map/page-composition.md`) |
+| Any other | Reserved by T.88 7.3 | `InvalidData` |
 
 ## Limitations
 

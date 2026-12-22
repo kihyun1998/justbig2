@@ -81,8 +81,13 @@ pub struct SegmentHeader {
 }
 
 pub(crate) const UNKNOWN_DATA_LENGTH: u32 = 0xFFFF_FFFF;
+const TYPE_NUMBER_BITS: u8 = 63;
 
 impl SegmentHeader {
+    pub(crate) fn type_number(&self) -> u8 {
+        self.flags & TYPE_NUMBER_BITS
+    }
+
     /// Parse a segment header from data. Returns header and bytes consumed.
     /// Returns None if not enough data yet.
     pub fn parse(data: &[u8]) -> Result<Option<(Self, usize)>> {
@@ -97,7 +102,7 @@ impl SegmentHeader {
         }
 
         let flags = data[4];
-        let seg_type = SegmentType::from_u8(flags & 63);
+        let seg_type = SegmentType::from_u8(flags & TYPE_NUMBER_BITS);
 
         // 7.2.4 referred-to segment count
         let rtscarf = data[5];

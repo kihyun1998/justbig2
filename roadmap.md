@@ -130,10 +130,10 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 
 ### Step 4.3 — 세그먼트 디스패치
 
-- 타입별 핸들러 라우팅 (0, 4, 6, 7, 16, 20, 22, 23, 38, 39, 40, 42, 43, 48~53, 62)
-- 미지원 타입은 경고 후 스킵
+- 타입별 핸들러 라우팅 (0, 4, 6, 7, 16, 20, 22, 23, 36, 38, 39, 40, 42, 43, 48~54, 62)
+- 디코딩하지 않는 영역(4, 20, 36, 40, 42, 43)과 컬러 팔레트(54)는 `UnsupportedFeature`, T.88 7.3이 정의하지 않은 타입은 `InvalidData`, 52·53과 necessary가 아닌 62는 스킵 (`docs/map/page-composition.md`)
 
-**테스트:** `tests::segment::dispatch_known_types`, `skip_unknown_type`
+**테스트:** `tests::segment::dispatch_known_types`, `a_reserved_type_parses_to_no_segment_type`, `tests::decoder::a_region_the_decoder_does_not_decode_is_unsupported`, `a_region_the_decoder_does_not_decode_outside_its_open_page_is_invalid_data`, `a_reserved_segment_type_is_invalid_data`, `a_profile_code_table_or_unnecessary_extension_is_read_past`, `the_first_of_an_invalid_and_an_unsupported_segment_decides_the_error`
 
 
 ### Step 4.4 — 페이지 관리

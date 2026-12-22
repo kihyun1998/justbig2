@@ -121,8 +121,7 @@ Read as follows:
   page. A region right of the page, or below a page of known height, modifies
   none, since 7.4.10 speaks of modifying the page bitmap. 7.4.9 forbids any
   region segment to *occur* after the last end of stripe, so there every
-  region segment is refused, the ones the decoder skips and the ones that
-  modify nothing included.
+  region segment is refused, the ones that modify nothing included.
 - The first stripe may end at the maximum stripe size itself: 7.4.8.6 measures
   the first stripe from row 0, which allows one row more than the initial
   buffer of 8.2 step 2 ("height initially equal to this maximum stripe
@@ -143,6 +142,28 @@ Read as follows:
 
 An external combination operator above 4 is `InvalidData`: 7.4.1.5 defines
 0 to 4. It is checked before the region is decoded.
+
+## Segments the decoder does not decode
+
+Which of them are errors is the maintainer's decision (#22, 2026-12-09):
+unsupported data is never blank output returned as `Ok`.
+
+- `UnsupportedFeature`: the intermediate regions (types 4, 20, 36 and 40),
+  which need an auxiliary buffer (8.2 step 5), and the immediate refinement
+  regions (42 and 43), whether or not they refer to a segment. Whether the
+  region's page is open is checked first, so one outside its page is
+  `InvalidData` like any other region.
+- `UnsupportedFeature` too: a color palette (54, 7.4.16). It is not a region, so
+  no page has to be open, and one in shared globals is refused the same way.
+- `InvalidData`: every type 7.3 does not list. They "are reserved and must not
+  be used".
+- Read past, with `Ok`: a code table (53), which matters only through a
+  segment that selects it, and that segment is refused
+  (`text-region-decoding.md`, `symbol-dictionary-decoding.md`), while refusing
+  the table itself would refuse shared globals that hold one no segment
+  selects; and a profile (52), which holds no page data (7.4.12).
+- Where a stream holds an invalid and an unsupported segment, the one met
+  first decides the error.
 
 ## Extension segments (7.4.14)
 

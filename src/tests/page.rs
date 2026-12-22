@@ -1,9 +1,10 @@
 use crate::error::Jbig2Error;
 use crate::page::{Page, PageState};
 use crate::tests::budget::{
-    embedded, end_of_page, end_of_stripe, generic_region, is_invalid_data, page_info, segment,
-    UNKNOWN_HEIGHT,
+    embedded, end_of_page, end_of_stripe, generic_region, is_invalid_data, page_info, region_info,
+    segment, text_region_at, UNKNOWN_HEIGHT,
 };
+use crate::tests::mmr::annex_h_segment_data;
 use crate::{decode_embedded, decode_embedded_with_limit};
 
 /// Build minimal page info segment data (19 bytes).
@@ -237,24 +238,36 @@ fn unknown_height_without_an_end_of_stripe_is_invalid_data() {
 #[test]
 fn region_between_the_last_end_of_stripe_and_the_end_of_page_is_invalid_data() {
     let outside_the_page_width = 8;
-    for x in [0, outside_the_page_width] {
-        assert!(
-            is_invalid_data(&[
+    let region_info_bytes = 17;
+    let halftone = [
+        &region_info(32, 36, outside_the_page_width, 0),
+        &annex_h_segment_data(13)[region_info_bytes..],
+    ]
+    .concat();
+    for (region, name) in [
+        (generic_region(3, 8, 1, 0, 4), "generic"),
+        (
+            generic_region(3, 8, 1, outside_the_page_width, 4),
+            "generic outside the page",
+        ),
+        (text_region_at(3, 8, 1, 4), "text"),
+        (segment(3, 23, &[2], &halftone), "halftone outside the page"),
+    ] {
+        assert_eq!(
+            decode_embedded(&embedded(&[
                 page_info(8, UNKNOWN_HEIGHT, STRIPES_OF_4),
                 end_of_stripe(1, 3),
-                generic_region(2, 8, 1, x, 4),
-                end_of_page(3),
-            ]),
-            "x = {x}"
+                segment(2, 16, &[], annex_h_segment_data(12)),
+                region,
+                end_of_page(4),
+            ]))
+            .map(|pages| pages.len()),
+            Err(Jbig2Error::InvalidData(
+                "region segment between the last end of stripe and the end of page".into()
+            )),
+            "{name}"
         );
     }
-    let immediate_halftone_region = 22;
-    assert!(is_invalid_data(&[
-        page_info(8, UNKNOWN_HEIGHT, STRIPES_OF_4),
-        end_of_stripe(1, 3),
-        segment(2, immediate_halftone_region, &[], &[]),
-        end_of_page(3),
-    ]));
 }
 
 #[test]

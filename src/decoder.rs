@@ -1,5 +1,6 @@
 //! JBIG2 decoder context — top-level state machine.
 
+use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -300,52 +301,77 @@ impl Decoder {
         #[cfg(test)]
         assert!(!PANIC_ON_DISPATCH.with(|armed| armed.get()));
 
-        let seg_type = self.segments[seg_idx].header.seg_type;
-        let page_number = self.segments[seg_idx].header.page_association;
+        let header = &self.segments[seg_idx].header;
+        let page_number = header.page_association;
+        let Some(seg_type) = header.seg_type else {
+            return Err(Jbig2Error::InvalidData(format!(
+                "reserved segment type {} (T.88 7.3)",
+                header.type_number()
+            )));
+        };
 
         match seg_type {
-            Some(SegmentType::PageInformation) => self.begin_page(seg_idx),
-            Some(SegmentType::EndOfFile) => self.end_file(),
-            Some(SegmentType::EndOfPage) => {
+            SegmentType::PageInformation => self.begin_page(seg_idx),
+            SegmentType::EndOfFile => self.end_file(),
+            SegmentType::EndOfPage => {
                 let page = self.open_page(page_number)?;
                 self.end_page(page)
             }
-            Some(SegmentType::EndOfStripe) => {
+            SegmentType::EndOfStripe => {
                 let page = self.open_page(page_number)?;
                 self.end_stripe(page, seg_idx)
             }
-            Some(SegmentType::SymbolDictionary) => self.decode_symbol_dictionary(seg_idx),
-            Some(SegmentType::PatternDictionary) => self.decode_pattern_dictionary(seg_idx),
-            Some(SegmentType::ColorPalette) => Err(Jbig2Error::UnsupportedFeature(
+            SegmentType::SymbolDictionary => self.decode_symbol_dictionary(seg_idx),
+            SegmentType::PatternDictionary => self.decode_pattern_dictionary(seg_idx),
+            SegmentType::ColorPalette => Err(Jbig2Error::UnsupportedFeature(
                 "color palette (type 54)".into(),
             )),
-            Some(SegmentType::Extension) => check_extension(&self.segments[seg_idx].data),
-            region if is_region(region) => {
-                let page = self.open_page(page_number)?;
-                self.pages[page].region_since_end_row = true;
-                match region {
-                    Some(SegmentType::ImmediateGenericRegion)
-                    | Some(SegmentType::ImmediateLosslessGenericRegion) => {
-                        self.decode_immediate_generic(seg_idx, page)
-                    }
-                    Some(SegmentType::ImmediateTextRegion)
-                    | Some(SegmentType::ImmediateLosslessTextRegion) => {
-                        self.decode_immediate_text(seg_idx, page)
-                    }
-                    Some(SegmentType::ImmediateHalftoneRegion)
-                    | Some(SegmentType::ImmediateLosslessHalftoneRegion) => {
-                        self.decode_immediate_halftone(seg_idx, page)
-                    }
-                    Some(SegmentType::IntermediateGenericRegion) => {
-                        Err(Jbig2Error::UnsupportedFeature(
-                            "intermediate generic region (type 36)".into(),
-                        ))
-                    }
-                    _ => Ok(()),
-                }
+            SegmentType::Extension => check_extension(&self.segments[seg_idx].data),
+            SegmentType::Profile | SegmentType::CodeTable => Ok(()),
+            SegmentType::ImmediateGenericRegion | SegmentType::ImmediateLosslessGenericRegion => {
+                let page = self.open_page_for_region(page_number)?;
+                self.decode_immediate_generic(seg_idx, page)
             }
-            _ => Ok(()),
+            SegmentType::ImmediateTextRegion | SegmentType::ImmediateLosslessTextRegion => {
+                let page = self.open_page_for_region(page_number)?;
+                self.decode_immediate_text(seg_idx, page)
+            }
+            SegmentType::ImmediateHalftoneRegion | SegmentType::ImmediateLosslessHalftoneRegion => {
+                let page = self.open_page_for_region(page_number)?;
+                self.decode_immediate_halftone(seg_idx, page)
+            }
+            SegmentType::IntermediateTextRegion => {
+                self.refuse_region(page_number, "intermediate text region (type 4)")
+            }
+            SegmentType::IntermediateHalftoneRegion => {
+                self.refuse_region(page_number, "intermediate halftone region (type 20)")
+            }
+            SegmentType::IntermediateGenericRegion => {
+                self.refuse_region(page_number, "intermediate generic region (type 36)")
+            }
+            SegmentType::IntermediateGenericRefinementRegion => self.refuse_region(
+                page_number,
+                "intermediate generic refinement region (type 40)",
+            ),
+            SegmentType::ImmediateGenericRefinementRegion => {
+                self.refuse_region(page_number, "immediate generic refinement region (type 42)")
+            }
+            SegmentType::ImmediateLosslessGenericRefinementRegion => self.refuse_region(
+                page_number,
+                "immediate lossless generic refinement region (type 43)",
+            ),
         }
+    }
+
+    fn open_page_for_region(&mut self, number: u32) -> Result<usize> {
+        let page = self.open_page(number)?;
+        self.pages[page].region_since_end_row = true;
+        Ok(page)
+    }
+
+    fn refuse_region(&self, page_number: u32, name: &str) -> Result<()> {
+        self.open_page(page_number)?;
+        Err(Jbig2Error::UnsupportedFeature(name.into()))
     }
 
     fn begin_page(&mut self, seg_idx: usize) -> Result<()> {
@@ -707,24 +733,4 @@ fn check_extension(data: &[u8]) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-fn is_region(seg_type: Option<SegmentType>) -> bool {
-    matches!(
-        seg_type,
-        Some(
-            SegmentType::IntermediateTextRegion
-                | SegmentType::ImmediateTextRegion
-                | SegmentType::ImmediateLosslessTextRegion
-                | SegmentType::IntermediateHalftoneRegion
-                | SegmentType::ImmediateHalftoneRegion
-                | SegmentType::ImmediateLosslessHalftoneRegion
-                | SegmentType::IntermediateGenericRegion
-                | SegmentType::ImmediateGenericRegion
-                | SegmentType::ImmediateLosslessGenericRegion
-                | SegmentType::IntermediateGenericRefinementRegion
-                | SegmentType::ImmediateGenericRefinementRegion
-                | SegmentType::ImmediateLosslessGenericRefinementRegion
-        )
-    )
 }

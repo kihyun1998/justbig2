@@ -1,5 +1,6 @@
 use crate::decode;
 use crate::decode_embedded;
+use crate::decode_embedded_with_globals;
 use crate::decoder::{Decoder, DecoderState};
 use crate::error::Jbig2Error;
 use crate::header::MAGIC;
@@ -497,6 +498,125 @@ fn an_extension_shorter_than_its_type_field_is_invalid_data() {
         segment(1, 62, &[], &[0xA0, 0x00, 0x00]),
         end_of_page(2),
     ]));
+}
+
+const REGIONS_NOT_DECODED: [(u8, &str); 6] = [
+    (4, "intermediate text region (type 4)"),
+    (20, "intermediate halftone region (type 20)"),
+    (36, "intermediate generic region (type 36)"),
+    (40, "intermediate generic refinement region (type 40)"),
+    (42, "immediate generic refinement region (type 42)"),
+    (43, "immediate lossless generic refinement region (type 43)"),
+];
+
+#[test]
+fn a_region_the_decoder_does_not_decode_is_unsupported() {
+    for (seg_type, name) in REGIONS_NOT_DECODED {
+        for referred in [&[][..], &[1]] {
+            assert_eq!(
+                decode_embedded(&embedded(&[
+                    page_info(16, 16, 0),
+                    generic_region(1, 16, 16, 0, 0),
+                    segment(2, seg_type, referred, &region_info(16, 16, 0, 0)),
+                    end_of_page(3),
+                ]))
+                .map(|pages| pages.len()),
+                Err(Jbig2Error::UnsupportedFeature(name.into())),
+                "referring to {referred:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_reserved_segment_type_is_invalid_data() {
+    let defined_by_7_3 = [
+        0, 4, 6, 7, 16, 20, 22, 23, 36, 38, 39, 40, 42, 43, 48, 49, 50, 51, 52, 53, 54, 62,
+    ];
+    let deferred_non_retain = 0x80;
+    for reserved in (0..64).filter(|seg_type| !defined_by_7_3.contains(seg_type)) {
+        assert_eq!(
+            decode_embedded(&embedded(&[
+                page_info(16, 16, 0),
+                segment(1, deferred_non_retain | reserved, &[], &[]),
+                end_of_page(2),
+            ]))
+            .map(|pages| pages.len()),
+            Err(Jbig2Error::InvalidData(format!(
+                "reserved segment type {reserved} (T.88 7.3)"
+            )))
+        );
+    }
+}
+
+#[test]
+fn a_profile_code_table_or_unnecessary_extension_is_read_past() {
+    let drawn = |read_past: Option<Vec<u8>>, globals: &[u8]| {
+        let mut segments = vec![page_info(16, 16, 0)];
+        segments.extend(read_past);
+        segments.extend([generic_region(2, 16, 16, 0, 0), end_of_page(3)]);
+        decode_embedded_with_globals(&embedded(&segments), globals)
+            .map(|pages| page_pixels(&pages[0]))
+    };
+    let alone = drawn(None, &[]);
+    assert!(alone.as_ref().unwrap().contains(&1));
+    let no_profile = 0u32.to_be_bytes();
+    for read_past in [
+        segment(1, 52, &[], &no_profile),
+        segment(1, 53, &[], &[0; 9]),
+        extension(1, 0x2000_0000),
+    ] {
+        let seg_type = read_past[4];
+        assert_eq!(drawn(None, &read_past), alone, "type {seg_type} in globals");
+        assert_eq!(drawn(Some(read_past), &[]), alone, "type {seg_type}");
+    }
+}
+
+#[test]
+fn a_region_the_decoder_does_not_decode_outside_its_open_page_is_invalid_data() {
+    let outside = Err(Jbig2Error::InvalidData(
+        "segment associated with a page outside its page information and end of page".into(),
+    ));
+    for (seg_type, _) in REGIONS_NOT_DECODED {
+        let region = segment(2, seg_type, &[], &region_info(16, 16, 0, 0));
+        for segments in [
+            vec![region.clone()],
+            vec![page_info(16, 16, 0), end_of_page(1), region],
+        ] {
+            assert_eq!(
+                decode_embedded(&embedded(&segments)).map(|pages| pages.len()),
+                outside,
+                "type {seg_type}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_first_of_an_invalid_and_an_unsupported_segment_decides_the_error() {
+    let reserved = |number| segment(number, 1, &[], &[]);
+    let unsupported = |number| segment(number, 42, &[], &region_info(16, 16, 0, 0));
+    let error = |first, second| {
+        decode_embedded(&embedded(&[
+            page_info(16, 16, 0),
+            first,
+            second,
+            end_of_page(3),
+        ]))
+        .map(|pages| pages.len())
+    };
+    assert_eq!(
+        error(reserved(1), unsupported(2)),
+        Err(Jbig2Error::InvalidData(
+            "reserved segment type 1 (T.88 7.3)".into()
+        ))
+    );
+    assert_eq!(
+        error(unsupported(1), reserved(2)),
+        Err(Jbig2Error::UnsupportedFeature(
+            "immediate generic refinement region (type 42)".into()
+        ))
+    );
 }
 
 const UNKNOWN_DATA_LENGTH: u32 = 0xFFFF_FFFF;

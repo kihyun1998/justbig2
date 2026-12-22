@@ -81,8 +81,7 @@ fn dispatch_known_types() {
 }
 
 #[test]
-fn skip_unknown_type() {
-    // Type 10 is not a valid segment type
+fn a_reserved_type_parses_to_no_segment_type() {
     let data = make_segment_header(1, 10, &[], 1, 0);
     let (hdr, _) = SegmentHeader::parse(&data).unwrap().unwrap();
     assert_eq!(hdr.seg_type, None);

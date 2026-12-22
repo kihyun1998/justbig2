@@ -3,7 +3,7 @@
 How `src/halftone.rs` decodes a pattern dictionary segment (type 16) and an
 immediate halftone region segment (types 22 and 23), and what it refuses.
 `src/decoder.rs` dispatches them; the intermediate halftone region (type 20)
-is still skipped (#22 makes it an error). Written in #4 from ITU-T T.88
+is `UnsupportedFeature` (`page-composition.md`). Written in #4 from ITU-T T.88
 (08/2018) 6.6, 6.7, 7.3.1, 7.4.4, 7.4.5 and Annex C (where the text comes
 from: `docs/agents/thegraph.md`). `pdftotext` drops the symbols of 6.6.5
 and 6.6.5.1 (⌈ ⌉, ≤, ≥); they were read from the PDF's page 42 (index 53)

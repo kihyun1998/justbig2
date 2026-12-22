@@ -56,7 +56,7 @@ fn text_region(number: u32, width: u32, height: u32) -> Vec<u8> {
     text_region_at(number, width, height, 0)
 }
 
-fn text_region_at(number: u32, width: u32, height: u32, y: u32) -> Vec<u8> {
+pub(super) fn text_region_at(number: u32, width: u32, height: u32, y: u32) -> Vec<u8> {
     segment(number, 6, &[], &text_region_data(width, height, y))
 }
 
