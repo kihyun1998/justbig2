@@ -11,9 +11,10 @@ pub(crate) const UNKNOWN_HEIGHT: u32 = 0xFFFF_FFFF;
 pub enum PageState {
     /// No page information segment has been read into it.
     Free,
-    /// Its page information segment has been read and its end of page has not.
+    /// Its page information segment has been read and it is not yet complete.
     New,
-    /// Its end of page segment has been read.
+    /// Its end of page segment has been read, or
+    /// [`Decoder::finish`](crate::Decoder::finish) has ended the input.
     Complete,
     /// Handed out by [`Decoder::page_out`](crate::Decoder::page_out).
     Returned,

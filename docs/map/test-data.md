@@ -52,6 +52,13 @@ crate.
   page's origin, gives them an unknown data length and compares each with
   its known-length twin; segment 4 is given the EOFB it lacks
   (`generic-region-decoding.md`, *Unknown data length*).
+- `src/tests/decoder.rs` also takes the file apart as ISO 32000-1:2008 7.4.7
+  has a PDF store it: no file header, end of page or end of file segments, the
+  segments of page association 0 as the globals and each page's segments as a
+  stream of its own. Each stream has to decode to the file's page. The page
+  associations are left as the file has them, where 7.4.7 would write 1. The
+  worked example of 7.4.7 itself is not used: its text is under "All rights
+  reserved", and the maintainer chose this file instead (2026-12-22, #28).
 - `src/tests/generic.rs` takes the generic regions and the segments that
   decode generic region bitmaps through the same `annex_h_segment_data`
   (which segments, and what they decode to: `generic-region-decoding.md`).

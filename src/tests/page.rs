@@ -160,7 +160,7 @@ fn unknown_height_without_striping_is_invalid_data() {
     ));
 }
 
-const STRIPES_OF_4: u16 = 0x8004;
+pub(super) const STRIPES_OF_4: u16 = 0x8004;
 
 fn decoded_size(segments: &[Vec<u8>]) -> (u32, u32) {
     let pages = decode_embedded(&embedded(segments)).unwrap();

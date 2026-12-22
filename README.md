@@ -61,12 +61,16 @@ let cached = justbig2::Decoder::parse_globals(&globals)?;
 let mut decoder = justbig2::Decoder::new_embedded();
 decoder.set_global_segments(cached);
 decoder.write(&stream)?;
+decoder.finish()?;
+let page = decoder.page();
 
 // The same, for untrusted input (see below)
 let cached = justbig2::Decoder::parse_globals_with_limit(&globals, LIMIT)?;
 let mut decoder = justbig2::Decoder::new_embedded_with_limit(LIMIT);
 decoder.set_global_segments(cached);
 decoder.write(&stream)?;
+decoder.finish()?;
+let page = decoder.page();
 ```
 
 ### Untrusted input
@@ -114,14 +118,27 @@ let mut decoder = Decoder::new();
 decoder.write(&chunk1)?;
 decoder.write(&chunk2)?;
 
+// Say that the input has ended (see below)
+decoder.finish()?;
+
 // Retrieve completed pages
 while let Some(page) = decoder.page() {
     // process page
 }
 ```
 
-Once `write()` returns an error, every later `write()` returns the same error
-and decodes nothing more; pages completed before it can still be taken.
+A page is completed by its end of page segment, and can be taken as soon as
+that has been written. A JBIG2 stream in a PDF has no such segment (ISO 32000-1
+7.4.7), so call `finish()` after the last `write()`: it completes every page
+still open. If a page is open and the input stops inside a segment, `finish()`
+fails with `Jbig2Error::InvalidData`. The `decode_embedded*` functions call it
+themselves; `decode()` and `decode_with_limit()` do not. In a file, a page
+without its end of page segment is `Jbig2Error::InvalidData` once the end of
+file segment is read, and is left out if the file stops before that segment.
+
+Once `write()` or `finish()` returns an error, every later call to either
+returns the same error and decodes nothing more; pages completed before it can
+still be taken.
 
 ### Page struct
 

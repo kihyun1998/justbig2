@@ -115,17 +115,56 @@ impl Decoder {
     ///
     /// Once a call has failed, every later call returns that error and
     /// decodes nothing more; pages completed before it can still be taken.
+    ///
+    /// A page is completed by its end of page segment. Where the input may
+    /// leave that out, as a JBIG2 stream in a PDF does, call
+    /// [`finish`](Decoder::finish) after the last `write`.
     pub fn write(&mut self, data: &[u8]) -> Result<()> {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
         self.buf.extend_from_slice(data);
         let processed = self.process();
-        if let Err(error) = &processed {
+        self.keep_error(processed)
+    }
+
+    /// Say that the input has ended, completing every page still open as its
+    /// end of page segment would. Take the pages with [`page`](Decoder::page)
+    /// or [`page_out`](Decoder::page_out).
+    ///
+    /// Fails with `InvalidData` when a page is open and the input ended
+    /// inside a segment whose header had been read, or when a page of unknown
+    /// height has no end of stripe segment after its last region, and with
+    /// [`Jbig2Error::LimitExceeded`] when completing such a page would pass
+    /// the decoder's limit. Trailing bytes too few for a segment header are
+    /// ignored. With no page open, input cut short is not an error.
+    ///
+    /// Data written after a successful `finish` is ignored, and calling
+    /// `finish` again does nothing. An error, from here or from an earlier
+    /// [`write`](Decoder::write), is returned by every later call to either;
+    /// pages completed before it can still be taken.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let mut decoder = Decoder::new_embedded();
+    /// decoder.write(stream_data)?;
+    /// decoder.finish()?;
+    /// let page = decoder.page();
+    /// ```
+    pub fn finish(&mut self) -> Result<()> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        let ended = self.end_input();
+        self.keep_error(ended)
+    }
+
+    fn keep_error(&mut self, result: Result<()>) -> Result<()> {
+        if let Err(error) = &result {
             self.buf.clear();
             self.error = Some(error.clone());
         }
-        processed
+        result
     }
 
     /// Get the next completed page, if any.
@@ -150,6 +189,7 @@ impl Decoder {
     /// let mut decoder = Decoder::new_embedded();
     /// decoder.set_globals(globals_data)?;
     /// decoder.write(stream_data)?;
+    /// decoder.finish()?;
     /// ```
     pub fn set_globals(&mut self, globals_data: &[u8]) -> Result<()> {
         let budget = core::mem::replace(&mut self.budget, Budget::new(0));
@@ -193,6 +233,26 @@ impl Decoder {
     fn into_segments(mut self, globals_data: &[u8]) -> Result<Vec<StoredSegment>> {
         self.write(globals_data)?;
         Ok(self.segments)
+    }
+
+    fn end_input(&mut self) -> Result<()> {
+        let inside_a_segment = matches!(
+            self.state,
+            DecoderState::SequentialBody | DecoderState::RandomBodies
+        );
+        if inside_a_segment && self.has_open_page() {
+            return Err(Jbig2Error::InvalidData(
+                "input ends inside a segment while a page is open".into(),
+            ));
+        }
+        for index in 0..self.pages.len() {
+            if self.pages[index].page.state == PageState::New {
+                self.end_page(index)?;
+            }
+        }
+        self.buf.clear();
+        self.state = DecoderState::Eof;
+        Ok(())
     }
 
     fn process(&mut self) -> Result<()> {
@@ -400,6 +460,12 @@ impl Decoder {
         Ok(())
     }
 
+    fn has_open_page(&self) -> bool {
+        self.pages
+            .iter()
+            .any(|entry| entry.page.state == PageState::New)
+    }
+
     fn open_page(&self, number: u32) -> Result<usize> {
         if number == 0 {
             return Err(Jbig2Error::InvalidData(
@@ -474,11 +540,7 @@ impl Decoder {
     }
 
     fn end_file(&mut self) -> Result<()> {
-        if self
-            .pages
-            .iter()
-            .any(|entry| entry.page.state == PageState::New)
-        {
+        if self.has_open_page() {
             return Err(Jbig2Error::InvalidData(
                 "end of file segment before a page's end of page".into(),
             ));

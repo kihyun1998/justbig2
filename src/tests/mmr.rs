@@ -1,6 +1,8 @@
 use crate::error::Jbig2Error;
+use crate::header::FileHeader;
 use crate::image::Jbig2Image;
 use crate::mmr::decode_generic_mmr;
+use crate::segment::SegmentHeader;
 
 fn eofb_stream() -> Vec<u8> {
     let mut data = pack(&[EOFB]);
@@ -348,21 +350,26 @@ fn a_run_of_length_0_after_a_run_to_the_line_end_is_allowed() {
     assert_eq!(row(&image, 0), "...##...");
 }
 
-const ANNEX_H: &[u8] = include_bytes!("../../tests/fixtures/annex-h.jbig2");
+pub(super) const ANNEX_H: &[u8] = include_bytes!("../../tests/fixtures/annex-h.jbig2");
+
+pub(super) fn annex_h_segments() -> Vec<(SegmentHeader, &'static [u8])> {
+    let (_, mut at) = FileHeader::parse(ANNEX_H).unwrap().unwrap();
+    let mut segments = Vec::new();
+    while at < ANNEX_H.len() {
+        let (header, header_len) = SegmentHeader::parse(&ANNEX_H[at..]).unwrap().unwrap();
+        let end = at + header_len + header.data_length as usize;
+        segments.push((header, &ANNEX_H[at..end]));
+        at = end;
+    }
+    segments
+}
 
 pub(super) fn annex_h_segment_data(number: u32) -> &'static [u8] {
-    use crate::header::FileHeader;
-    use crate::segment::SegmentHeader;
-
-    let (_, mut at) = FileHeader::parse(ANNEX_H).unwrap().unwrap();
-    loop {
-        let (header, header_len) = SegmentHeader::parse(&ANNEX_H[at..]).unwrap().unwrap();
-        let data = &ANNEX_H[at + header_len..][..header.data_length as usize];
-        if header.number == number {
-            return data;
-        }
-        at += header_len + data.len();
-    }
+    let (header, bytes) = annex_h_segments()
+        .into_iter()
+        .find(|(header, _)| header.number == number)
+        .unwrap();
+    &bytes[bytes.len() - header.data_length as usize..]
 }
 
 pub(super) fn annex_h_generic_region(

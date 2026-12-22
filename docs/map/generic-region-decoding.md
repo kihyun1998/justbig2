@@ -94,9 +94,10 @@ Table 37 in 7.4.6.4 (#21).
   (`an_end_sequence_in_the_adaptive_template_bytes_does_not_end_the_data`).
 - The decoder waits for more input until the end sequence and the four bytes
   after it are buffered. It keeps where the scan stopped, so input written
-  one byte at a time is scanned once, not once per `write`. A stream that
-  ends without the end sequence gives no page and no error, as any segment
-  whose data has not all arrived does (`page-composition.md`).
+  one byte at a time is scanned once, not once per `write`. Where the input
+  ends without them, `write` gives no error, and `Decoder::finish` is
+  `InvalidData` while a page is open, as for any segment whose data has not
+  all arrived (`page-composition.md`, *The end of the input*).
 - The region bitmap is as many rows high as the row count says. A row count
   above the region segment information's height is `InvalidData` (7.4.6.4:
   "must be no greater").

@@ -103,8 +103,8 @@ entry point that takes a `usize` says `limit` (`decode_with_limit`,
 ## Striped growth
 
 A page of unknown height grows each time a region modifies a row below its
-current rows, and once more at its end of page to one past its last end row
-(`page-composition.md`).
+current rows, and once more at its end of page, or at `Decoder::finish`, to
+one past its last end row (`page-composition.md`).
 `Jbig2Image::try_resize` charges the bytes the growth adds (`new_len - len`)
 and leaves the reservation to `Vec::resize`, whose amortized growth keeps the
 copies linear in the page size. The limit therefore counts bitmap bytes, and

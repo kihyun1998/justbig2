@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `Decoder::finish()`: says that the input has ended, and completes every page still open as its end of page segment would
+
+### Fixed
+- `decode_embedded()`, `decode_embedded_with_globals()` and their limit-taking forms give the page of a stream without an end of page segment, which ISO 32000-1 7.4.7 requires of JBIG2 data in a PDF. They returned `Ok` with no page
+- The same functions fail with `InvalidData` where the stream ends inside a segment while a page is open, and where a page of unknown height still open at the end of the stream has no end of stripe segment after its last region. They returned `Ok` without that page
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

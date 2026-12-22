@@ -149,11 +149,12 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 
 - `Decoder` — 상태 머신 (6개 상태), 세그먼트 저장, 페이지 관리
 - `write(buf)` — 스트리밍 입력
+- `finish()` — 입력이 끝났음을 알리고 열린 페이지를 완성 (End of Page가 없는 PDF 스트림, ISO 32000-1 7.4.7)
 - `page_out() -> Option<Jbig2Image>` — 완성된 페이지 반환
 - 글로벌 컨텍스트 (Embedded 모드용)
 
 - 세그먼트는 페이지 연관(page association)이 가리키는 페이지로 (T.88 7.2.6), Sequential/Random-access 구성은 Annex D
-- 한 번 실패한 디코더는 이후 모든 `write`에 같은 오류를 돌려준다
+- 한 번 실패한 디코더는 이후 모든 `write`와 `finish`에 같은 오류를 돌려준다
 
 **테스트:** `tests::decoder::sequential_state_machine`, `embedded_mode`, `incremental_write`, `no_page_before_complete`, `each_segment_goes_to_the_page_its_page_association_names`, `segment_acting_on_a_page_outside_its_information_and_end_is_invalid_data`, `second_page_information_for_an_open_page_is_ignored`, `page_information_after_its_end_of_page_is_invalid_data`, `page_segments_not_associated_with_a_page_are_invalid_data`, `dictionary_associated_with_a_page_not_begun_is_kept`, `end_of_file_inside_a_page_is_invalid_data`, `nothing_after_the_end_of_file_is_read_or_kept`, `region_with_a_combination_operator_above_4_is_invalid_data`, `random_access_file_decodes_as_its_sequential_twin`, `an_error_is_returned_by_every_later_write`, `combination_operator_is_checked_before_the_region_is_decoded`, `an_extension_with_the_necessary_bit_is_unsupported`, `a_necessary_extension_without_the_reserved_bit_is_invalid_data`, `an_extension_shorter_than_its_type_field_is_invalid_data`
 

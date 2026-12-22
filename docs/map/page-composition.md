@@ -4,10 +4,12 @@ How the decoder reads the segments of a stream in the order its organisation
 sets, hands each to the page it belongs to, and builds that page's buffer
 (`src/page.rs`; `process`, `dispatch_segment` and the page functions of
 `src/decoder.rs`; issue #18). Written from ITU-T T.88 (08/2018) 7.2.6,
-7.3.2, 7.4.8 to 7.4.11, 8.2 and Annex D alone (#12).
+7.3.2, 7.4.8 to 7.4.11, 8.2 and Annex D alone (#12), except *The end of the
+input*, which also rests on ISO 32000-1:2008 7.4.7 (#28).
 
 The decoder refuses, as `InvalidData`, only what a T.88 clause forbids, and
-each refusal below names its clause. A requirement T.88 states that the
+each refusal below names its clause. The one exception is input that ends
+inside a segment while a page is open, which the maintainer decided (#28). A requirement T.88 states that the
 decoder does not check is under *Not checked*, with its clause. Where T.88
 says nothing, the choice and its reason are written where it applies. This
 rule is the maintainer's (#18).
@@ -32,21 +34,56 @@ rule is the maintainer's (#18).
 - An end of file segment while a page has not had its end of page segment is
   `InvalidData`: 7.4.9 makes end of page the last segment of every page, and
   7.4.11 makes end of file the last segment of all.
-- A stream that ends without an end of page gives no page for it and no error:
-  `write` cannot tell the end of the input from data still to come.
+- `write` cannot tell the end of the input from data still to come, so a page
+  without an end of page segment is given only once the caller says the input
+  has ended (*The end of the input*).
 - A segment data length of `0xFFFFFFFF` (7.2.7) is read to the end sequence
   and row count of an immediate generic region, in either organisation and
   whatever the split across `write` calls, and is `InvalidData` on any other
   segment type (`generic-region-decoding.md`, *Unknown data length*).
 
+## The end of the input
+
+ISO 32000-1:2008 7.4.7 says of JBIG2 data in a PDF: "The JBIG2 file header,
+end-of-page segments, and end-of-file segment shall not be used in PDF." Such
+a stream never completes its page by T.88 7.4.9, so `Decoder::finish` lets the
+caller say that the input has ended (#28). The choices below are the
+maintainer's (#28), unless marked.
+
+- `finish` completes every open page with the checks and the budget of an end
+  of page segment (`end_page`). A page of unknown height therefore needs an
+  end of stripe segment, whose end row gives its height, and no region after it.
+- It is a method of its own, not part of `page`, which may be called between
+  writes, when the end of the input is not known.
+- With a page open, input that ends inside a segment whose header has been
+  read is `InvalidData`, whichever page that segment belongs to. That includes
+  an unknown data length whose end sequence and row count never came.
+- Bytes too few to make a segment header are ignored: a newline, or the
+  two-byte ending marker D.3 suggests (0xFF 0xAB; ISO 32000-1 7.4.7 forbids it
+  in a PDF). A header cut short cannot be told from such bytes, so it is
+  ignored too.
+- With no page open, input cut short is no error, so that a stream that
+  decoded before `finish` existed still does, such as a complete page followed
+  by a second one cut inside its page information.
+- After a successful `finish` the decoder is where an end of file segment
+  leaves it: what is written later is dropped, and a second `finish` does
+  nothing. This is a judgement (#28's worker).
+- The `decode_embedded*` functions call `finish`. `decode` and
+  `decode_with_limit` do not: 7.4.9 requires the end of page in a file. A file
+  that stops with a page open and no end of file segment still gives `Ok` and
+  no page for it; with an end of file segment it is `InvalidData`
+  (*Organisations*), from `write` and so from `finish` too. `finish` therefore
+  gives the page of a sequential file that stops early, but of no whole
+  random-access file, where D.2 requires the end of file segment.
+
 ## After an error
 
-Once `write` has failed, every later `write` returns that same error and
-reads nothing; the bytes buffered at the error are dropped. A page completed
-before the error can still be taken with `page_out` or `page`, since it was
-decoded whole before the failing segment. T.88 says nothing on a decoder after
-an error; this is the maintainer's choice (#18), so that no data after a
-failure is decoded or dropped behind an `Ok`. A failed `set_globals` is not
+Once `write` or `finish` has failed, every later call to either returns that
+same error and reads nothing; the bytes buffered at the error are dropped. A
+page completed before the error can still be taken with `page_out` or `page`,
+since it was decoded whole before the failing segment. T.88 says nothing on a
+decoder after an error; this is the maintainer's choice (#18), so that no data
+after a failure is decoded or dropped behind an `Ok`. A failed `set_globals` is not
 kept: it decodes the globals in a decoder of its own, the stream's decoder has
 read nothing yet, and the caller already has the error.
 
@@ -132,11 +169,11 @@ Read as follows:
   first) is refused before the page grows. Such a region breaks 7.4.10 or
   7.4.9 whatever follows it, so for a stream that reaches its end of page
   refusing it at once changes no result and keeps the page from growing for
-  it. A stream cut before its end of page differs: it is `InvalidData` for
-  such a region, where a stream cut after a region within the stripe gives no
-  page and no error. A region at `y = 0x8000_0000` on a page of unknown height
-  is this `InvalidData` (measured 2026-12-08, page widths 8 and 16, 1 MiB
-  limit).
+  it. For a stream cut before its end of page, `write` is `InvalidData` for
+  such a region, where a region within the stripe is an error only at
+  `finish`, which finds no end of stripe after it. A region at
+  `y = 0x8000_0000` on a page of unknown height is this `InvalidData`
+  (measured 2026-12-08, page widths 8 and 16, 1 MiB limit).
 
 ## Region combination operator
 

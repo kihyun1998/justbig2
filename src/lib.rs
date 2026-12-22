@@ -71,7 +71,8 @@ impl Page {
 
 impl Decoder {
     /// Get the next completed page as a [`Page`] struct.
-    /// Returns `None` if no page is ready.
+    /// Returns `None` if no page is ready. A page is ready once its end of page
+    /// segment has been read or [`finish`](Decoder::finish) has been called.
     pub fn page(&mut self) -> Option<Page> {
         self.page_out().map(|img| Page {
             width: img.width,
@@ -83,8 +84,13 @@ impl Decoder {
 }
 
 /// Convenience: decode a complete JBIG2 byte stream in one call.
+///
+/// A JBIG2 file must end each page with an end of page segment. In a file that
+/// has an end of file segment, a page without one is `InvalidData`; in a file
+/// that stops before both, the page is left out, and if the file is sequential
+/// [`Decoder::finish`] gives it.
 pub fn decode(data: &[u8]) -> Result<Vec<Page>> {
-    decode_all(Decoder::new(), None, data)
+    decode_file(Decoder::new(), data)
 }
 
 /// [`decode`], failing with [`Jbig2Error::LimitExceeded`] before the decode
@@ -98,30 +104,34 @@ pub fn decode(data: &[u8]) -> Result<Vec<Page>> {
 /// pattern slots and patterns, and each halftone region's bitmap, skip mask,
 /// gray-scale bitplanes and gray-scale values.
 pub fn decode_with_limit(data: &[u8], limit: usize) -> Result<Vec<Page>> {
-    decode_all(Decoder::new_with_limit(limit), None, data)
+    decode_file(Decoder::new_with_limit(limit), data)
 }
 
 /// Convenience: decode an embedded (headerless) JBIG2 stream.
+///
+/// The end of `data` ends every page still open, as [`Decoder::finish`] does:
+/// a JBIG2 stream in a PDF has no end of page segment.
 pub fn decode_embedded(data: &[u8]) -> Result<Vec<Page>> {
-    decode_all(Decoder::new_embedded(), None, data)
+    decode_stream(Decoder::new_embedded(), None, data)
 }
 
 /// [`decode_embedded`] with the limit of [`decode_with_limit`].
 pub fn decode_embedded_with_limit(data: &[u8], limit: usize) -> Result<Vec<Page>> {
-    decode_all(Decoder::new_embedded_with_limit(limit), None, data)
+    decode_stream(Decoder::new_embedded_with_limit(limit), None, data)
 }
 
 /// Convenience: decode an embedded JBIG2 stream with global segment data.
 ///
 /// In PDF, JBIG2 images can share global segments (typically symbol
 /// dictionaries) across multiple streams. Pass the global data from the
-/// `JBIG2Globals` entry and the per-image stream data.
+/// `JBIG2Globals` entry and the per-image stream data, whose end ends the page
+/// as in [`decode_embedded`].
 ///
 /// For decoding many images that share the same globals, use
 /// [`Decoder::parse_globals()`] once and [`Decoder::set_global_segments()`]
 /// on each decoder instead, to avoid re-parsing.
 pub fn decode_embedded_with_globals(data: &[u8], globals: &[u8]) -> Result<Vec<Page>> {
-    decode_all(Decoder::new_embedded(), Some(globals), data)
+    decode_stream(Decoder::new_embedded(), Some(globals), data)
 }
 
 /// [`decode_embedded_with_globals`] with the limit of [`decode_with_limit`],
@@ -131,19 +141,25 @@ pub fn decode_embedded_with_globals_and_limit(
     globals: &[u8],
     limit: usize,
 ) -> Result<Vec<Page>> {
-    decode_all(Decoder::new_embedded_with_limit(limit), Some(globals), data)
+    decode_stream(Decoder::new_embedded_with_limit(limit), Some(globals), data)
 }
 
-fn decode_all(mut decoder: Decoder, globals: Option<&[u8]>, data: &[u8]) -> Result<Vec<Page>> {
+fn decode_file(mut decoder: Decoder, data: &[u8]) -> Result<Vec<Page>> {
+    decoder.write(data)?;
+    Ok(completed_pages(decoder))
+}
+
+fn decode_stream(mut decoder: Decoder, globals: Option<&[u8]>, data: &[u8]) -> Result<Vec<Page>> {
     if let Some(globals) = globals {
         decoder.set_globals(globals)?;
     }
     decoder.write(data)?;
-    let mut pages = Vec::new();
-    while let Some(page) = decoder.page() {
-        pages.push(page);
-    }
-    Ok(pages)
+    decoder.finish()?;
+    Ok(completed_pages(decoder))
+}
+
+fn completed_pages(mut decoder: Decoder) -> Vec<Page> {
+    core::iter::from_fn(|| decoder.page()).collect()
 }
 
 #[cfg(test)]

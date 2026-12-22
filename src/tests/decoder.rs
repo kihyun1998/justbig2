@@ -1,15 +1,20 @@
 use crate::decode;
 use crate::decode_embedded;
 use crate::decode_embedded_with_globals;
+use crate::decode_embedded_with_limit;
+use crate::decode_with_limit;
 use crate::decoder::{Decoder, DecoderState};
 use crate::error::Jbig2Error;
 use crate::header::MAGIC;
 use crate::tests::budget::{
-    embedded, end_of_page, generic_region, is_invalid_data, page_info, region_info, segment,
+    embedded, end_of_page, end_of_stripe, generic_region, is_invalid_data, page_info, region_info,
+    segment, UNKNOWN_HEIGHT,
 };
-use crate::tests::mmr::{annex_h_segment_data, pack, EOFB};
-use crate::tests::page::page_pixels;
+use crate::tests::mmr::{annex_h_segment_data, annex_h_segments, pack, ANNEX_H, EOFB};
+use crate::tests::page::{page_pixels, STRIPES_OF_4};
 use crate::tests::segment::make_segment_header;
+
+const SEGMENT_HEADER_BYTES: usize = 11;
 
 /// Build a minimal JBIG2 file: file header + page info + end of page + end of file.
 fn make_minimal_jbig2(width: u32, height: u32) -> Vec<u8> {
@@ -339,7 +344,7 @@ fn nothing_after_the_end_of_file_is_read_or_kept() {
 fn region_with_a_combination_operator_above_4_is_invalid_data() {
     for op in 5..8 {
         let mut region = generic_region(1, 16, 16, 0, 0);
-        let region_flags_at = 11 + 16;
+        let region_flags_at = SEGMENT_HEADER_BYTES + 16;
         region[region_flags_at] = op;
         assert!(
             is_invalid_data(&[page_info(16, 16, 0), region, end_of_page(2)]),
@@ -352,15 +357,14 @@ fn file_of(organization_flags: u8, pages: u32, segments: &[Vec<u8>]) -> Vec<u8> 
     let mut file = MAGIC.to_vec();
     file.push(organization_flags);
     file.extend_from_slice(&pages.to_be_bytes());
-    let header_bytes = 11;
     if organization_flags & 1 == 1 {
         file.extend_from_slice(&segments.concat());
     } else {
         for segment in segments {
-            file.extend_from_slice(&segment[..header_bytes]);
+            file.extend_from_slice(&segment[..SEGMENT_HEADER_BYTES]);
         }
         for segment in segments {
-            file.extend_from_slice(&segment[header_bytes..]);
+            file.extend_from_slice(&segment[SEGMENT_HEADER_BYTES..]);
         }
     }
     file
@@ -423,7 +427,7 @@ fn an_error_is_returned_by_every_later_write() {
 #[test]
 fn combination_operator_is_checked_before_the_region_is_decoded() {
     let mut region = generic_region(1, 16, 16, 0, 0);
-    let region_flags_at = 11 + 16;
+    let region_flags_at = SEGMENT_HEADER_BYTES + 16;
     region[region_flags_at] = 5;
     let page_bytes = 2 * 16;
     let stream = embedded(&[page_info(16, 16, 0), region, end_of_page(2)]);
@@ -687,6 +691,242 @@ fn decoded_one_byte_per_write(stream: &[u8], mut decoder: Decoder) -> crate::Pag
         decoder.write(&[*byte]).unwrap();
     }
     decoder.page().unwrap()
+}
+
+#[test]
+fn input_that_ends_inside_a_segment_of_an_open_page_is_invalid_data() {
+    let region = generic_region(1, 16, 16, 0, 0);
+    for present in SEGMENT_HEADER_BYTES..region.len() {
+        assert!(
+            is_invalid_data(&[page_info(16, 16, 0), region[..present].to_vec()]),
+            "{present} of {} bytes",
+            region.len()
+        );
+    }
+
+    let data = annex_h_region_at_origin(ANNEX_H_ARITHMETIC_REGION);
+    let end_sequence_bytes = 2;
+    let unended = &data[..data.len() - end_sequence_bytes];
+    assert!(is_invalid_data(&[
+        page_info(54, 44, 0),
+        immediate_generic_region_of_unknown_length(1, unended),
+    ]));
+}
+
+#[test]
+fn every_page_open_where_the_input_ends_is_given() {
+    let pages = decode_embedded(&embedded(&[
+        on_page(page_info(16, 16, 0), 1),
+        on_page(page_info(8, 8, 0), 2),
+        on_page(page_info(4, 4, 0), 3),
+        on_page(end_of_page(3), 2),
+    ]))
+    .unwrap();
+    let widths: Vec<u32> = pages.iter().map(|page| page.width).collect();
+    assert_eq!(widths, [16, 8, 4]);
+}
+
+#[test]
+fn trailing_bytes_too_few_for_a_segment_header_are_ignored() {
+    let end_marker = [0xFF, 0xAB];
+    let header_of_a_region = &generic_region(1, 16, 16, 0, 0)[..SEGMENT_HEADER_BYTES];
+    let long_form_count_without_its_segment_numbers =
+        [0, 0, 0, 1, 38, 0xE0, 0, 0, 200, 0, 0, 0, 0, 0, 0];
+    for trailing in [
+        &b"\n"[..],
+        &end_marker,
+        &header_of_a_region[..10],
+        &long_form_count_without_its_segment_numbers,
+    ] {
+        let stream = [&page_info(16, 16, 0), trailing].concat();
+        assert_eq!(
+            decode_embedded(&stream).map(|pages| pages.len()),
+            Ok(1),
+            "{trailing:02X?}"
+        );
+    }
+}
+
+#[test]
+fn input_that_ends_inside_a_segment_with_no_page_open_keeps_the_pages_before_it() {
+    let cut_page_information = &on_page(page_info(8, 8, 0), 2)[..20];
+    let complete = [page_info(16, 16, 0), end_of_page(1)].concat();
+    assert_eq!(
+        decode_embedded(&[&complete, cut_page_information].concat()).map(|pages| pages.len()),
+        Ok(1)
+    );
+    assert_eq!(
+        decode_embedded(cut_page_information).map(|pages| pages.len()),
+        Ok(0)
+    );
+}
+
+#[test]
+fn an_unknown_height_page_open_where_the_input_ends_takes_its_height_from_its_end_row() {
+    let page = || page_info(0x1_0000, UNKNOWN_HEIGHT, STRIPES_OF_4);
+    let bytes_of_four_rows = 4 * 0x1_0000 / 8;
+    let ended_at_row_3 = embedded(&[page(), end_of_stripe(1, 3)]);
+    let height = |limit| {
+        decode_embedded_with_limit(&ended_at_row_3, limit)
+            .map(|pages| pages.iter().map(|page| page.height).collect::<Vec<_>>())
+    };
+    assert_eq!(height(bytes_of_four_rows), Ok(vec![4]));
+    assert_eq!(
+        height(bytes_of_four_rows - 1),
+        Err(Jbig2Error::LimitExceeded)
+    );
+
+    assert!(is_invalid_data(&[page()]));
+    let right_of_the_page = 0x1_0000;
+    assert!(is_invalid_data(&[
+        page(),
+        end_of_stripe(1, 3),
+        generic_region(2, 8, 1, right_of_the_page, 4),
+    ]));
+}
+
+#[test]
+fn only_finish_gives_the_open_page_of_a_file() {
+    let without_end_of_page = file_of(0x01, 1, &[page_info(16, 16, 0)]);
+    assert_eq!(decode(&without_end_of_page).map(|pages| pages.len()), Ok(0));
+    assert_eq!(
+        decode_with_limit(&without_end_of_page, usize::MAX).map(|pages| pages.len()),
+        Ok(0)
+    );
+    let mut decoder = Decoder::new();
+    decoder.write(&without_end_of_page).unwrap();
+    decoder.finish().unwrap();
+    assert!(decoder.page().is_some());
+}
+
+#[test]
+fn a_random_access_file_that_ends_inside_the_data_of_an_open_page_is_invalid_data() {
+    let region = generic_region(1, 16, 16, 0, 0);
+    let region_data_bytes = region.len() - SEGMENT_HEADER_BYTES;
+    let file = file_of(
+        0x00,
+        1,
+        &[page_info(16, 16, 0), region, end_of_page(2), end_of_file(3)],
+    );
+    for missing in [1, region_data_bytes] {
+        let mut decoder = Decoder::new();
+        decoder.write(&file[..file.len() - missing]).unwrap();
+        assert!(
+            matches!(decoder.finish(), Err(Jbig2Error::InvalidData(_))),
+            "{missing} bytes missing"
+        );
+        assert!(decoder.page().is_none());
+    }
+}
+
+#[test]
+fn finish_completes_the_page_of_a_stream_written_a_byte_at_a_time() {
+    let mut decoder = Decoder::new_embedded();
+    let (globals, [first_page, ..]) = annex_h_globals_and_pages_as_a_pdf_stores_them();
+    decoder.set_globals(&globals).unwrap();
+    for byte in first_page {
+        decoder.write(&[byte]).unwrap();
+        assert!(decoder.page().is_none());
+    }
+    decoder.finish().unwrap();
+    let page = decoder.page().unwrap();
+    assert_eq!(
+        page_pixels(&page),
+        page_pixels(&decode(ANNEX_H).unwrap()[0])
+    );
+
+    decoder.finish().unwrap();
+    assert!(decoder.page().is_none());
+}
+
+#[test]
+fn nothing_written_after_finish_is_read_or_kept() {
+    let mut decoder = Decoder::new_embedded();
+    let first_bytes_of_a_header = [0, 0, 0];
+    decoder.write(&page_info(16, 16, 0)).unwrap();
+    decoder.write(&first_bytes_of_a_header).unwrap();
+    decoder.finish().unwrap();
+    assert!(decoder.buf.is_empty());
+    decoder
+        .write(&embedded(&[
+            on_page(page_info(8, 8, 0), 2),
+            on_page(end_of_page(2), 2),
+        ]))
+        .unwrap();
+    assert!(decoder.buf.is_empty());
+    decoder.finish().unwrap();
+    assert_eq!(decoder.page().map(|page| page.width), Some(16));
+    assert!(decoder.page().is_none());
+}
+
+#[test]
+fn an_error_from_finish_is_returned_by_every_later_call() {
+    let mut decoder = Decoder::new_embedded();
+    decoder
+        .write(&embedded(&[
+            page_info(16, 16, 0),
+            end_of_page(1),
+            on_page(page_info(16, 16, 0), 2),
+        ]))
+        .unwrap();
+    let region = on_page(generic_region(3, 16, 16, 0, 0), 2);
+    let (written, missing) = region.split_at(region.len() - 1);
+    decoder.write(written).unwrap();
+    let first = decoder.finish();
+    assert!(
+        matches!(first, Err(Jbig2Error::InvalidData(_))),
+        "{first:?}"
+    );
+    assert_eq!(decoder.write(missing), first);
+    assert_eq!(decoder.finish(), first);
+    assert!(decoder.page().is_some());
+    assert!(decoder.page().is_none());
+}
+
+#[test]
+fn finish_after_a_failed_write_returns_its_error_and_completes_no_page() {
+    let color_palette = 54;
+    let mut decoder = Decoder::new_embedded();
+    let first = decoder.write(&embedded(&[
+        page_info(16, 16, 0),
+        segment(1, color_palette, &[], &[]),
+    ]));
+    assert!(matches!(first, Err(Jbig2Error::UnsupportedFeature(_))));
+    assert_eq!(decoder.finish(), first);
+    assert!(decoder.page().is_none());
+}
+
+fn annex_h_globals_and_pages_as_a_pdf_stores_them() -> (Vec<u8>, [Vec<u8>; 3]) {
+    let (end_of_page, end_of_file) = (49, 51);
+    let mut globals = Vec::new();
+    let mut pages = [vec![], vec![], vec![]];
+    for (header, bytes) in annex_h_segments() {
+        if [end_of_page, end_of_file].contains(&header.type_number()) {
+            continue;
+        }
+        if header.page_association == 0 {
+            globals.extend_from_slice(bytes);
+        } else {
+            pages[header.page_association as usize - 1].extend_from_slice(bytes);
+        }
+    }
+    (globals, pages)
+}
+
+#[test]
+fn each_page_of_annex_h1_decodes_as_a_pdf_stores_it() {
+    let file = decode(ANNEX_H).unwrap();
+    let (globals, streams) = annex_h_globals_and_pages_as_a_pdf_stores_them();
+    assert_eq!(file.len(), streams.len());
+    for (stream, expected) in streams.iter().zip(&file) {
+        let pages = decode_embedded_with_globals(stream, &globals).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(
+            (pages[0].width, pages[0].height),
+            (expected.width, expected.height)
+        );
+        assert_eq!(page_pixels(&pages[0]), page_pixels(expected));
+    }
 }
 
 #[test]
