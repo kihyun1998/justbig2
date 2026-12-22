@@ -8,3 +8,4 @@ only where the person keeps it.
 - The generic and generic refinement decoders keep their own run windows: sharing one ties two decoders' layouts and speed together (#17).
 - The function that allocates charges the allocation budget for it: a caller that works out the size again goes silently wrong when the allocated type changes (#23).
 - `huffman_symbols` in `src/symbol_dict.rs` keeps its own byte position rather than one `HuffmanState`: the reader counts bits in `usize`, which can overflow past 512 MiB of data on a 32-bit target (#23).
+- The arms of `dispatch_segment` that refuse a region stay one per type: each names its region in the error message, which a joined arm would lose (#22).
