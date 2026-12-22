@@ -176,7 +176,11 @@ judgement of #18's worker:
 - segment numbers out of increasing order (D.1, D.2) and a number of pages
   in the file header other than the pages in the file (D.4.3);
 - page segment flags bits 0, 1, 5 and 6 (7.4.8.5), which 8.2 offers to the
-  decoder for optimisation, and region segment flags bits 4 to 7 (7.4.1.5).
+  decoder for optimisation, and region segment flags bits 4 to 7 (7.4.1.5);
+- region segment flags bit 3 (COLEXTFLAG, 7.4.1.5), which marks a coloured
+  region. A page that might contain coloured segments is already
+  `UnsupportedFeature` (*The page buffer*), so only a stream that contradicts
+  its page information reaches it, and that region is decoded as bilevel.
 
 ## Values past `i32`
 
