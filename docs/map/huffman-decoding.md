@@ -60,11 +60,16 @@ code table segments (README, "Limitations").
 
 - B.2 bounds the values a table codes to -2^31 to 2^31 - 1, but an offset
   of 32 bits added to an upper range line, or taken from a lower range line,
-  can reach past them. Such a value wraps modulo 2^32, which is open on #12
-  (`arithmetic-decoding.md`, "Integers past `i32`"). Held by
-  `a_value_past_i32_wraps`.
-- A code table whose HTLOW is -2^31 gets a lower range line with RANGELOW
-  2^31 - 1, HTLOW - 1 wrapped, so its values follow the same rule.
+  can reach past them. Such a value is `InvalidData` (the maintainer's
+  decision, 2026-12-23, #10; `arithmetic-decoding.md`, "Integers past
+  `i32`"); before #10 it wrapped modulo 2^32. Held by
+  `a_value_past_i32_is_invalid_data` in `src/tests/huffman.rs`.
+- The lower range line of a code table whose HTLOW is -2^31 starts at
+  -2^31 - 1, which the public `HuffmanLine::rangelow` cannot hold:
+  `parse_user_table` stores HTLOW - 1 wrapped, 2^31 - 1. `HuffmanState::get`
+  takes HTLOW back from it before it subtracts, so every value of that line is
+  `InvalidData`. No other HTLOW gives a lower range line that RANGELOW. Held
+  by `the_lower_range_line_of_a_code_table_ends_at_i32_min`.
 - A RANGELEN past 32 is `InvalidData` in `build_table` and
   `parse_user_table`: such a line covers more values than B.2 allows in all.
 

@@ -532,6 +532,10 @@ fn offset_bits(value: u64, len: u32) -> String {
         .collect()
 }
 
+pub(super) fn range_line(code: &str, offset: u64) -> String {
+    format!("{code}{}", offset_bits(offset, 32))
+}
+
 #[test]
 fn standard_tables_decode_every_line_as_annex_b_prints_it() {
     for (index, (name, htoob, rows)) in ANNEX_B.iter().enumerate() {
@@ -644,15 +648,17 @@ fn code_table_line_with_range_length_past_32_is_invalid() {
     assert!(is_invalid(line_of(255)));
 }
 
+fn code_table_of_1_bit_fields(low: i32, high: i32, lines: &[u8]) -> Vec<u8> {
+    let mut data = vec![0x00];
+    data.extend_from_slice(&low.to_be_bytes());
+    data.extend_from_slice(&high.to_be_bytes());
+    data.extend_from_slice(lines);
+    data
+}
+
 #[test]
 fn code_table_whose_highest_value_is_not_above_its_lowest_is_invalid() {
-    let range = |low: i32, high: i32| {
-        let mut data = vec![0x00];
-        data.extend_from_slice(&low.to_be_bytes());
-        data.extend_from_slice(&high.to_be_bytes());
-        data.extend_from_slice(&[0xff; 4]);
-        parse_user_table(&data)
-    };
+    let range = |low, high| parse_user_table(&code_table_of_1_bit_fields(low, high, &[0xff; 4]));
     assert!(range(4, 5).is_ok());
     assert!(is_invalid(range(5, 5)));
     assert!(is_invalid(range(5, 4)));
@@ -737,33 +743,60 @@ fn prefix_codes_longer_than_16_bits_decode() {
 }
 
 #[test]
-fn a_value_past_i32_wraps() {
-    let table = build_standard_table(0).unwrap();
-    let past_max = (i32::MAX as u64) - 65808 + 1;
-    let data = pack(&[&format!("111{}", offset_bits(past_max, 32))]);
-    assert_eq!(
-        HuffmanState::new(&data).get(&table).unwrap(),
-        (i32::MIN, false)
-    );
+fn a_value_past_i32_is_invalid_data() {
+    let (below_min, above_max) = (1 << 31, i32::MAX as u64);
+    let (table_b1_htoob_0, table_b3) = (0, 2);
+    let range_of_two = [line(1, 1, i32::MAX), line(0, 32, -1), line(0, 32, 0)];
+    let ends_past_max = table_of(false, &range_of_two).unwrap();
+    for (what, table, prefix, bits, last, value) in [
+        (
+            "upper range line",
+            build_standard_table(table_b1_htoob_0).unwrap(),
+            "111",
+            32,
+            above_max - 65808,
+            i32::MAX,
+        ),
+        (
+            "lower range line",
+            build_standard_table(table_b3).unwrap(),
+            "11111111",
+            32,
+            below_min - 257,
+            i32::MIN,
+        ),
+        ("normal line", ends_past_max, "0", 1, 0, i32::MAX),
+    ] {
+        let get = |offset| {
+            let data = pack(&[prefix, &offset_bits(offset, bits)]);
+            HuffmanState::new(&data).get(&table)
+        };
+        assert_eq!(get(last), Ok((value, false)), "{what}");
+        for past in [last + 1, (1 << bits) - 1] {
+            assert!(is_invalid(get(past)), "{what}, offset {past}");
+        }
+    }
+}
 
-    let table = build_standard_table(2).unwrap();
-    let past_min = (1u64 << 31) - 256;
-    let data = pack(&[&format!("11111111{}", offset_bits(past_min, 32))]);
-    assert_eq!(
-        HuffmanState::new(&data).get(&table).unwrap(),
-        (i32::MAX, false)
-    );
+fn lower_range_value(htlow: i32, offset: u64) -> crate::error::Result<(i32, bool)> {
+    let (normal_line, lower_range_line, upper_range_line) = ("10", "1", "0");
+    let lines = pack(&[normal_line, lower_range_line, upper_range_line]);
+    let data = code_table_of_1_bit_fields(htlow, htlow + 1, &lines);
+    let table = build_table(&parse_user_table(&data).unwrap()).unwrap();
+    HuffmanState::new(&pack(&[&range_line("1", offset)])).get(&table)
+}
 
-    let mut data = vec![0x00];
-    data.extend_from_slice(&i32::MIN.to_be_bytes());
-    data.extend_from_slice(&(i32::MIN + 1).to_be_bytes());
-    data.extend_from_slice(&[0x80, 0x00]);
-    let params = parse_user_table(&data).unwrap();
-    let lower = params.lines[1];
-    assert_eq!(
-        (lower.preflen, lower.rangelen, lower.rangelow),
-        (0, 32, i32::MAX)
-    );
+#[test]
+fn the_lower_range_line_of_a_code_table_ends_at_i32_min() {
+    assert_eq!(lower_range_value(-5, 0), Ok((-6, false)));
+    assert_eq!(lower_range_value(i32::MIN + 1, 0), Ok((i32::MIN, false)));
+    assert!(is_invalid(lower_range_value(i32::MIN + 1, 1)));
+    for offset in [0, 1, 1 << 31, (1 << 32) - 1] {
+        assert!(
+            is_invalid(lower_range_value(i32::MIN, offset)),
+            "HTLOW -2^31, offset {offset}"
+        );
+    }
 }
 
 #[test]

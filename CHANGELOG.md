@@ -11,14 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Jbig2Error::ExcessiveWork`: a text region, halftone region or symbol dictionary segment is refused, with or without an allocation limit, where it would draw more than 64 bytes, or place more than 8 symbol instances, for each byte of the segment and of the bitmaps it has drawn on so far (one for a region; for a symbol dictionary, one for each symbol made of several instances, in the order it codes them). ITU-T T.88 permits such a segment, so a stream that decoded before can fail with this error. `text::decode_text_region()` and `halftone::decode_halftone_region()`, called directly, are given no segment and refuse none
 
 ### Changed
-- A symbol dictionary with more export runs than the smaller of its number of symbols and 2 × SDNUMEXSYMS, plus one, is an `InvalidData` error; the limit was its number of symbols plus one. No choice of SDNUMEXSYMS symbols needs more runs, but a dictionary that codes extra runs of length 0, which ITU-T T.88 6.5.10 allows, can be refused where it was decoded
+- A symbol dictionary with more export runs than the smaller of its number of symbols and 2 × SDNUMEXSYMS, plus one, is an `InvalidData` error; the limit was its number of symbols plus one. No choice of SDNUMEXSYMS symbols needs more runs, except in a Huffman-coded dictionary of 2^31 symbols or more, where a run longer than 2^31 - 1 has to be split. A dictionary that codes extra runs of length 0, which ITU-T T.88 6.5.10 allows, can be refused where it was decoded
 - `Jbig2Image::compose()` combines bytes instead of single pixels, with the same result
 - The allocation limit also counts the lists the decoder builds from the input: its segments and pages and what finds them by number, the segment numbers each segment refers to, the symbol dictionaries a segment refers to, the changing elements of MMR-coded rows, and the `Vec<Page>` the `decode*` functions return. They took up to about 37 bytes for each byte of input outside the limit. A decode is charged more than before, so one that only just fitted its limit can fail with `LimitExceeded`: a 1728 × 2339 fax page is charged 0.1 to 0.5 % more. The README lists what the limit still does not count
 - `Decoder::page_out()` and `Decoder::page()` hand out the page's bitmap instead of a copy of it, so a page is no longer held twice, nor kept by the decoder once it is taken
 - `Decoder::set_global_segments()` keeps the `Vec` it is given instead of building another
+- `ArithIntCtx::decode()` and `HuffmanState::get()` return an `InvalidData` error for a value outside `i32`. The first returned `i32::MAX` or `-i32::MAX`, the second the value wrapped. A stream that codes such a value where ITU-T T.88 gives it 32 signed bits (Tables 11 and 15, B.2) is refused where it was decoded
+- A text region whose strip delta T, multiplied by SBSTRIPS, is outside `i32`, or whose arithmetic-coded symbol instance T (CURT) is above 7, is an `InvalidData` error: ITU-T T.88 Table 11 gives the first 32 signed bits and the second 3 unsigned ones. Both were drawn
 
 ### Fixed
 - Short streams that kept the decoder running for seconds or minutes without allocating much: a bitmap of width 0 or a halftone grid of no columns with a large height, many small segments in one write, many open pages, and many references to segments or dictionaries. The measured times are in `docs/map/bounded-work.md`
+- A symbol of a text region is no longer drawn in the wrong place, without an error, where a coordinate delta is outside `i32`, nor where an arithmetic-coded one is -2^31, which `ArithIntCtx::decode()` returned as -2^31 + 1
+- An arithmetic-coded symbol dictionary with an export run length or a number of aggregate instances from 2^31 to 2^32 - 1, which ITU-T T.88 Table 15 allows, is read as coded. Both were read as 2^31 - 1
+- The lower range line of a code table whose lowest value is `i32::MIN` gives an `InvalidData` error; it gave values wrapped into `i32`
 
 ## [0.3.1] - 2026-12-22
 

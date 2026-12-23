@@ -51,7 +51,7 @@ aggregate symbols is in `text-region-decoding.md`.
   - a height, width or height class width outside 0 to `u32::MAX`: 6.5.5
     makes them sizes of bitmaps;
   - more symbols than SDNUMNEWSYMS: Figure 25 stops at SDNUMNEWSYMS;
-  - REFAGGNINST below 1;
+  - REFAGGNINST below 1 or above 2^32 - 1;
   - a symbol ID that names no symbol decoded so far, or an empty slot of an
     input dictionary;
   - a Huffman collective bitmap that runs past the end of the data;
@@ -75,7 +75,10 @@ no end (#19), the third over drawing the input does not bound (#24).
   0-bits, and in Table B.1 the code `00000` is 0, so a truncated Huffman
   dictionary ran without end (measured in #19). The decoder reads at most
   min(SDNUMINSYMS + SDNUMNEWSYMS, 2 × SDNUMEXSYMS) + 1 runs; one more is
-  `InvalidData`. That many runs can export any subset of SDNUMEXSYMS symbols.
+  `InvalidData`. That many runs can export any subset of SDNUMEXSYMS symbols,
+  except where a Huffman-coded dictionary of 2^31 symbols or more needs a run
+  longer than 2^31 - 1: a table codes no such value (B.2), so the run is split
+  by runs of 0, which count too.
   Runs alternate between symbols not exported and exported: each exporting
   run needs one run before it, and one run may follow the last; and no
   subset needs more than one run per symbol plus the leading run of 0 when the
@@ -163,9 +166,18 @@ Measured on 2026-12-08 with a harness kept outside the repository, against
 ## Values past `i32`
 
 - Heights and widths are summed from `i32` deltas into `u32`, and a sum
-  outside `u32` is `InvalidData`. Export runs are `i32`; a negative one is
-  `InvalidData`. Integer decoders that would return a value past `i32` are
-  #12's open question.
+  outside `u32` is `InvalidData`. A delta outside `i32` is `InvalidData` too
+  (`arithmetic-decoding.md`, "Integers past `i32`").
+- Arithmetic-coded EXRUNLENGTH and REFAGGNINST are read over the whole unsigned
+  32-bit range the same section gives them, and a value outside it is
+  `InvalidData` (#10). Huffman coding codes EXRUNLENGTH with
+  Table B.1, up to 2^31 - 1 (B.2).
+- `an_export_run_past_i32_reaches_the_symbol_after_it` exports the last of
+  2^31 + 65,536 symbols.
+  `an_instance_count_past_i32_is_read_whole` holds how a REFAGGNINST past
+  2^31 - 1 is read, up to the drawing allowance. A dictionary that places that
+  many instances was not run: at 8 instances a byte (`bounded-work.md`) it
+  takes 2^28 bytes.
 
 ## Not checked
 

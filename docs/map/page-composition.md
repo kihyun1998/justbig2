@@ -245,8 +245,9 @@ judgement of #18's worker:
 
 ## Values past `i32`
 
-Open for all of #12 and not decided here. What #18 found: region rows are
-worked out in `u64`, so no region overflows them. A page of unknown height
+Values the integer decoders read are `arithmetic-decoding.md`'s ("Integers past
+`i32`"). Here, region rows are worked out in `u64`, so no region overflows
+them (#18). A page of unknown height
 reaches rows past `i32::MAX` only through end rows past it; with at most
 32,767 rows a stripe, that takes more than 65,536 end of stripe segments, and
 the page then holds at least 2^31 rows: for a page wider than 8 pixels that

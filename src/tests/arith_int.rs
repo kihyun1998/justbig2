@@ -1,6 +1,7 @@
 use super::arith::MqEncoder;
 use crate::arith::{ArithCx, ArithState};
 use crate::arith_int::ArithIntCtx;
+use crate::error::{Jbig2Error, Result};
 
 use super::arith::TEST_STREAM;
 
@@ -60,7 +61,10 @@ fn encode_bit(encoder: &mut MqEncoder, contexts: &mut [ArithCx; 512], prev: &mut
     };
 }
 
+const MOST_OF_TABLE_A1: u64 = 4436 + 0xFFFF_FFFF;
+
 fn encode_sv(encoder: &mut MqEncoder, contexts: &mut [ArithCx; 512], s: u8, v: u64) {
+    assert!(v <= MOST_OF_TABLE_A1, "{v}");
     let (prefix, bits, offset): (&[u8], u32, u64) = match v {
         0..=3 => (&[0], 2, 0),
         4..=19 => (&[1, 0], 4, 4),
@@ -87,11 +91,11 @@ fn encode_sv(encoder: &mut MqEncoder, contexts: &mut [ArithCx; 512], s: u8, v: u
 pub(super) fn encode_value(
     encoder: &mut MqEncoder,
     contexts: &mut [ArithCx; 512],
-    value: Option<i32>,
+    value: Option<i64>,
 ) {
     match value {
         None => encode_sv(encoder, contexts, 1, 0),
-        Some(v) if v < 0 => encode_sv(encoder, contexts, 1, u64::from(v.unsigned_abs())),
+        Some(v) if v < 0 => encode_sv(encoder, contexts, 1, v.unsigned_abs()),
         Some(v) => encode_sv(encoder, contexts, 0, v as u64),
     }
 }
@@ -145,7 +149,7 @@ fn decodes_every_range_of_table_a1() {
     let mut contexts = [0 as ArithCx; 512];
     for _ in 0..3 {
         for &value in &values {
-            encode_value(&mut encoder, &mut contexts, value);
+            encode_value(&mut encoder, &mut contexts, value.map(i64::from));
         }
     }
     let data = encoder.flush();
@@ -159,27 +163,43 @@ fn decodes_every_range_of_table_a1() {
     }
 }
 
+fn decoded_before_a_7(s: u8, v: u64) -> [Result<Option<i32>>; 2] {
+    let mut encoder = MqEncoder::new();
+    let mut contexts = [0 as ArithCx; 512];
+    encode_sv(&mut encoder, &mut contexts, s, v);
+    encode_sv(&mut encoder, &mut contexts, 0, 7);
+    let data = encoder.flush();
+    let mut state = ArithState::new(&data).unwrap();
+    let mut ctx = ArithIntCtx::new();
+    [ctx.decode(&mut state), ctx.decode(&mut state)]
+}
+
 #[test]
-fn a_value_past_i32_saturates() {
-    let cases = [
-        (0, 1u64 << 31, i32::MAX),
-        (1, 1u64 << 31, -i32::MAX),
-        (0, 4436 + 0xFFFF_FFFF, i32::MAX),
-        (1, 4436 + 0xFFFF_FFFF, -i32::MAX),
-    ];
-    for (s, v, expected) in cases {
-        let mut encoder = MqEncoder::new();
-        let mut contexts = [0 as ArithCx; 512];
-        encode_sv(&mut encoder, &mut contexts, s, v);
-        encode_sv(&mut encoder, &mut contexts, 0, 7);
-        let data = encoder.flush();
-        let mut state = ArithState::new(&data).unwrap();
-        let mut ctx = ArithIntCtx::new();
+fn a_value_past_i32_is_invalid_data() {
+    for (s, v) in [
+        (0, 1 << 31),
+        (1, (1 << 31) + 1),
+        (0, 1 << 32),
+        (1, 1 << 32),
+        (0, MOST_OF_TABLE_A1),
+        (1, MOST_OF_TABLE_A1),
+    ] {
+        let [value, next] = decoded_before_a_7(s, v);
+        assert!(
+            matches!(value, Err(Jbig2Error::InvalidData(_))),
+            "S {s}, V {v}: {value:?}"
+        );
+        assert_eq!(next, Ok(Some(7)), "after S {s}, V {v}");
+    }
+}
+
+#[test]
+fn the_ends_of_i32_decode_as_they_are() {
+    for (s, v, expected) in [(0, (1 << 31) - 1, i32::MAX), (1, 1 << 31, i32::MIN)] {
         assert_eq!(
-            ctx.decode(&mut state).unwrap(),
-            Some(expected),
+            decoded_before_a_7(s, v),
+            [Ok(Some(expected)), Ok(Some(7))],
             "S {s}, V {v}"
         );
-        assert_eq!(ctx.decode(&mut state).unwrap(), Some(7));
     }
 }

@@ -19,8 +19,10 @@ use super::budget::{
     embedded, end_of_page, is_invalid_data, lists_and_the_page_given, page_info,
     references_to_dictionaries, region_info, segment,
 };
+use super::huffman::range_line;
 use super::mmr::pack;
 use super::symbol_dict::{segment_data, template_0, with_budget, TEMPLATE_0_AT};
+use super::work::{text_data, TOP_LEFT};
 use crate::{decode_embedded, decode_embedded_with_limit};
 
 fn make_dict_with_glyphs() -> SymbolDict {
@@ -340,29 +342,37 @@ fn a_symbol_id_past_sbnumsyms_or_an_empty_slot_is_invalid_data() {
 }
 
 #[test]
-fn a_negative_cur_t_is_invalid_data() {
+fn a_cur_t_outside_its_3_bits_is_invalid_data() {
     let dict = symbols_a_and_b();
-    let instance_t = |curt| {
+    let instance_at = |curt, logsbstrips| {
         let mut coder = Coder::new(1);
-        coder.int("IADT", Some(-1));
+        coder.int("IADT", Some(0)).int("IADT", Some(0));
         coder
-            .int("IADT", Some(1))
             .int("IAFS", Some(4))
             .int("IAIT", Some(curt))
-            .id(0);
-        coder.int("IADS", None);
+            .id(0)
+            .int("IADS", None);
         let mut params = make_default_params(1);
-        params.logsbstrips = 1;
-        params.sbstrips = 2;
+        params.logsbstrips = logsbstrips;
+        params.sbstrips = 1 << logsbstrips;
         decode(&params, &coder.finish(), &[&dict])
     };
-    assert!(instance_t(0).is_ok());
-    let result = instance_t(-1);
-    assert!(
-        matches!(&result, Err(Jbig2Error::InvalidData(m)) if m.contains("CURT")),
-        "{:?}",
-        result.err()
-    );
+    let a = image(&SYMBOL_A);
+    for logsbstrips in [1, 3] {
+        for curt in [0, 7] {
+            let region = instance_at(curt, logsbstrips).unwrap();
+            let a_there = drawn(&make_default_params(1), &[(&a, 4, i64::from(curt))]);
+            assert_eq!(rows(&region), a_there, "CURT {curt}");
+        }
+        for curt in [i32::MIN, -1, 8, i32::MAX] {
+            let result = instance_at(curt, logsbstrips);
+            assert!(
+                matches!(&result, Err(Jbig2Error::InvalidData(m)) if m.contains("CURT")),
+                "CURT {curt}: {:?}",
+                result.err()
+            );
+        }
+    }
 }
 
 #[test]
@@ -823,6 +833,202 @@ fn huffman_region_data_cut_at_any_byte_is_invalid_data() {
                 region.len()
             );
         }
+    }
+}
+
+#[test]
+fn an_arithmetic_region_cut_inside_its_parameters_is_invalid_data() {
+    let coded = {
+        let mut coder = Coder::new(1);
+        coder.int("IADT", Some(0));
+        coder.finish()
+    };
+    let (flags_and_instances, sbrat) = (2 + 4, 4);
+    for (flags, parameters) in [
+        (TOP_LEFT, flags_and_instances),
+        (TOP_LEFT | REFINE, flags_and_instances + sbrat),
+    ] {
+        let region = text_data(16, 12, flags, 0, &coded);
+        assert_eq!(region.len(), 17 + parameters + coded.len());
+        let blank = drawn(&make_default_params(0), &[]);
+        assert_eq!(drawn_by_the_decoder(&a_and_b(), &region), Ok(blank));
+        for end in 0..17 + parameters {
+            assert_eq!(
+                drawn_by_the_decoder(&a_and_b(), &region[..end]),
+                Err(Jbig2Error::InvalidData(
+                    "text region segment too short".into()
+                )),
+                "flags {flags:#06x}, {end} bytes"
+            );
+        }
+    }
+}
+
+const STRIPS_OF_8: u16 = 3 << 2;
+
+fn upper_line_of_table_b6(first_s: u64) -> String {
+    range_line("111111", first_s - 2048)
+}
+
+fn upper_line_of_table_b8(delta_s: u64) -> String {
+    range_line("111111111", delta_s - 1670)
+}
+
+fn delta_s_min() -> String {
+    let lower_line_of_table_b8 = "111111110";
+    range_line(lower_line_of_table_b8, (1 << 31) - 16)
+}
+
+#[test]
+fn an_s_past_i32_and_back_places_the_symbol_where_the_sum_says() {
+    let (a, b) = (0, 1);
+    let mut coder = Coder::new(1);
+    coder.int("IADT", Some(0)).int("IADT", Some(0));
+    coder.int("IAFS", Some(i32::MAX)).id(a);
+    for (delta_s, id) in [(i32::MAX, a), (i32::MIN, a), (i32::MIN, b)] {
+        coder.int("IADS", Some(delta_s)).id(id);
+    }
+    coder.int("IADS", None);
+    let arithmetic = text_data(16, 12, TOP_LEFT, 4, &coder.finish());
+
+    let max = i32::MAX as u64;
+    let text = [
+        STRIPT_MINUS_1,
+        DELTA_T_1,
+        &upper_line_of_table_b6(max),
+        ID_A,
+        &upper_line_of_table_b8(max),
+        ID_A,
+        &delta_s_min(),
+        ID_A,
+        &delta_s_min(),
+        ID_B,
+        END_OF_STRIP,
+    ];
+    let parts = [&every_symbol_of_length_1(2)[..], &pack(&text)];
+    let huffman = huffman_region(HUFFMAN_TOP_LEFT, 0, &[], 4, &parts);
+
+    let only_b = drawn(&make_default_params(4), &[(&image(&SYMBOL_B), 4, 0)]);
+    for (coding, region) in [("arithmetic", arithmetic), ("Huffman", huffman)] {
+        assert_eq!(
+            drawn_by_the_decoder(&a_and_b(), &region),
+            Ok(only_b.clone()),
+            "{coding}"
+        );
+    }
+}
+
+fn arithmetic_strips_of_8(stript: i32, strips: &[(i32, u32)]) -> Vec<u8> {
+    let mut coder = Coder::new(1);
+    coder.int("IADT", Some(stript));
+    for &(delta_t, id) in strips {
+        coder.int("IADT", Some(delta_t)).int("IAFS", Some(0));
+        coder.int("IAIT", Some(0)).id(id).int("IADS", None);
+    }
+    let flags = TOP_LEFT | STRIPS_OF_8;
+    text_data(16, 12, flags, strips.len() as u32, &coder.finish())
+}
+
+fn huffman_strips_of_8(stript: &str, strips: &[(&str, &str)]) -> Vec<u8> {
+    let (first_s_0, cur_t_0) = ("000000000", "000");
+    let mut text = vec![stript];
+    for &(delta_t, id) in strips {
+        text.extend([delta_t, first_s_0, cur_t_0, id, END_OF_STRIP]);
+    }
+    let parts = [&every_symbol_of_length_1(2)[..], &pack(&text)];
+    let flags = HUFFMAN_TOP_LEFT | STRIPS_OF_8;
+    huffman_region(flags, 0, &[], strips.len() as u32, &parts)
+}
+
+fn upper_line_of_table_b11(delta_t: u64) -> String {
+    range_line("1111111", delta_t - 141)
+}
+
+#[test]
+fn a_t_past_i32_and_back_places_the_symbol_where_the_sum_says() {
+    let (a, b) = (0, 1);
+    let to_2_31 = -(1 << 28);
+    let arithmetic = arithmetic_strips_of_8(-(1 << 29), &[(0, a), (to_2_31, a), (to_2_31 + 1, b)]);
+
+    let delta_t_2 = "100";
+    let most = upper_line_of_table_b11((1 << 28) - 1);
+    let huffman = huffman_strips_of_8(
+        &upper_line_of_table_b11(1 << 29),
+        &[
+            (DELTA_T_1, ID_A),
+            (&most, ID_A),
+            (&most, ID_A),
+            (delta_t_2, ID_B),
+        ],
+    );
+
+    let only_b = drawn(&make_default_params(4), &[(&image(&SYMBOL_B), 0, 8)]);
+    for (coding, region) in [("arithmetic", arithmetic), ("Huffman", huffman)] {
+        assert_eq!(
+            drawn_by_the_decoder(&a_and_b(), &region),
+            Ok(only_b.clone()),
+            "{coding}"
+        );
+    }
+}
+
+#[test]
+fn a_delta_t_past_i32_once_multiplied_by_sbstrips_is_invalid_data() {
+    let a = image(&SYMBOL_A);
+    let at_the_top = drawn(&make_default_params(1), &[(&a, 0, 0)]);
+    let there_and_back = |delta_t| arithmetic_strips_of_8(delta_t, &[(delta_t, 0)]);
+    for delta_t in [-(1 << 28), (1 << 28) - 1] {
+        assert_eq!(
+            drawn_by_the_decoder(&a_and_b(), &there_and_back(delta_t)),
+            Ok(at_the_top.clone()),
+            "{delta_t}"
+        );
+    }
+    for delta_t in [i32::MIN, -(1 << 28) - 1, 1 << 28, i32::MAX] {
+        let region = there_and_back(delta_t);
+        assert!(
+            is_invalid_data(&page_with(&a_and_b(), &region)),
+            "{delta_t}"
+        );
+    }
+
+    let there_and_back = |delta_t| {
+        let delta_t = upper_line_of_table_b11(delta_t);
+        huffman_strips_of_8(&delta_t, &[(&delta_t, ID_A)])
+    };
+    assert_eq!(
+        drawn_by_the_decoder(&a_and_b(), &there_and_back((1 << 28) - 1)),
+        Ok(at_the_top)
+    );
+    let region = there_and_back(1 << 28);
+    assert!(is_invalid_data(&page_with(&a_and_b(), &region)), "Huffman");
+}
+
+#[test]
+fn a_first_s_past_i32_is_invalid_data_even_where_the_next_delta_s_returns() {
+    let first_s = (1 << 31) + 5;
+    let mut coder = Coder::new(1);
+    coder.int("IADT", Some(0)).int("IADT", Some(0));
+    coder.wide("IAFS", Some(first_s)).id(0);
+    coder.int("IADS", Some(i32::MIN)).id(1).int("IADS", None);
+    let arithmetic = text_data(16, 12, TOP_LEFT, 2, &coder.finish());
+
+    let first_s = upper_line_of_table_b6(first_s as u64);
+    let delta_s_min = delta_s_min();
+    let text = [
+        STRIPT_MINUS_1,
+        DELTA_T_1,
+        &first_s,
+        ID_A,
+        &delta_s_min,
+        ID_B,
+        END_OF_STRIP,
+    ];
+    let parts = [&every_symbol_of_length_1(2)[..], &pack(&text)];
+    let huffman = huffman_region(HUFFMAN_TOP_LEFT, 0, &[], 2, &parts);
+
+    for (coding, region) in [("arithmetic", arithmetic), ("Huffman", huffman)] {
+        assert!(is_invalid_data(&page_with(&a_and_b(), &region)), "{coding}");
     }
 }
 

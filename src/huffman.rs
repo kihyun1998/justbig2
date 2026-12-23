@@ -12,7 +12,9 @@ use crate::error::{Jbig2Error, Result};
 /// number of bits that follow the prefix (`rangelen`) and the lowest value of
 /// its range (`rangelow`). A `preflen` of 0 means the line is never used.
 /// For a lower range line `rangelow` is the highest value of its range,
-/// which decoding counts down from (B.4).
+/// which decoding counts down from (B.4). It is one below the table's lowest
+/// value (HTLOW), so `i32::MAX` there stands for -2^31 - 1, below an HTLOW of
+/// -2^31, and every value of such a line is outside `i32`.
 #[derive(Debug, Clone, Copy)]
 pub struct HuffmanLine {
     pub preflen: u8,
@@ -155,21 +157,25 @@ impl<'a> HuffmanState<'a> {
 
     /// Decode a value from a compiled Huffman table (T.88 B.4).
     /// Returns `(value, is_oob)`; the value is 0 for the out-of-band line.
-    /// A value past the `i32` range wraps.
     ///
-    /// Fails with `InvalidData` where the bits read match no line's code.
+    /// Fails with `InvalidData` where the bits read match no line's code, and
+    /// where the value is outside -2^31 to 2^31 - 1, the values T.88 B.2 lets
+    /// a table code.
     pub fn get(&mut self, table: &HuffmanTable) -> Result<(i32, bool)> {
         let index = self.get_code(&table.codes)?;
         let line = table.lines[index];
-        let htoffset = self.get_bits(line.rangelen) as i32;
+        let htoffset = i64::from(self.get_bits(line.rangelen));
         if table.oob_line == Some(index) {
             return Ok((0, true));
         }
         let value = if index == table.lower_range_line {
-            line.rangelow.wrapping_sub(htoffset)
+            let htlow = line.rangelow.wrapping_add(1);
+            i64::from(htlow) - 1 - htoffset
         } else {
-            line.rangelow.wrapping_add(htoffset)
+            i64::from(line.rangelow) + htoffset
         };
+        let value = i32::try_from(value)
+            .map_err(|_| invalid("Huffman-coded value outside -2^31 to 2^31 - 1"))?;
         Ok((value, false))
     }
 
@@ -215,9 +221,7 @@ impl<'a> HuffmanState<'a> {
     pub(crate) fn get_number(&mut self, table: &HuffmanTable, what: &str) -> Result<i32> {
         match self.get(table)? {
             (value, false) => Ok(value),
-            (_, true) => Err(Jbig2Error::InvalidData(alloc::format!(
-                "out-of-band value for {what}"
-            ))),
+            (_, true) => Err(out_of_band(what)),
         }
     }
 
@@ -521,6 +525,10 @@ pub fn build_standard_table(index: usize) -> Result<HuffmanTable> {
 }
 
 const USER_SUPPLIED_TABLE: u16 = 3;
+
+pub(crate) fn out_of_band(what: &str) -> Jbig2Error {
+    Jbig2Error::InvalidData(alloc::format!("out-of-band value for {what}"))
+}
 
 pub(crate) fn user_supplied(field: &str) -> Jbig2Error {
     Jbig2Error::UnsupportedFeature(alloc::format!("user-supplied Huffman table for {field}"))

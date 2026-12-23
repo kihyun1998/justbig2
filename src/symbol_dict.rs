@@ -264,7 +264,11 @@ pub(crate) fn decode_symbol_dictionary(
             export_runs(
                 n_all,
                 params.sdnumexsyms,
-                || reader.get_number(&tables.exrunlength, "export run length"),
+                || {
+                    let run = reader.get_number(&tables.exrunlength, "export run length")?;
+                    u32::try_from(run)
+                        .map_err(|_| Jbig2Error::InvalidData("negative export run length".into()))
+                },
                 |i| take(i, &mut new, limits.budget),
             )?;
         }
@@ -285,7 +289,7 @@ pub(crate) fn decode_symbol_dictionary(
             export_runs(
                 n_all,
                 params.sdnumexsyms,
-                || text::number(iaex, state, "export run length"),
+                || text::unsigned_number(iaex, state, "export run length"),
                 |i| take(i, &mut new, limits.budget),
             )?;
         }
@@ -346,7 +350,7 @@ impl<'a> SymbolTable<'a> {
 fn export_runs(
     n_all: u32,
     exported: u32,
-    mut run: impl FnMut() -> Result<i32>,
+    mut run: impl FnMut() -> Result<u32>,
     mut take: impl FnMut(u32) -> Result<()>,
 ) -> Result<()> {
     let mut index: u32 = 0;
@@ -361,9 +365,8 @@ fn export_runs(
             ));
         }
         runs += 1;
-        let end = u32::try_from(run()?)
-            .ok()
-            .and_then(|run| index.checked_add(run))
+        let end = index
+            .checked_add(run()?)
             .filter(|&end| end <= n_all)
             .ok_or_else(|| {
                 Jbig2Error::InvalidData("export run outside the dictionary's symbols".into())
@@ -580,9 +583,14 @@ fn aggregate<'s>(
     (iaai, contexts): (&mut ArithIntCtx, &mut TextContexts),
     limits: &mut Limits,
 ) -> Result<Jbig2Image> {
-    let instances = text::number(iaai, state, "number of symbol instances")?;
+    let instances = text::unsigned_number(iaai, state, "number of symbol instances")?;
     let mut bitmap = Jbig2Image::try_new(width, height, limits.budget)?;
     match instances {
+        0 => {
+            return Err(Jbig2Error::InvalidData(
+                "aggregation of no symbol instance".into(),
+            ))
+        }
         1 => {
             let id = contexts.iaid.decode(state)?;
             let symbol = symbols(id).ok_or_else(|| {
@@ -601,7 +609,7 @@ fn aggregate<'s>(
             let gr = contexts.gr(params.sdrtemplate);
             refinement::decode_refinement(&reference, state, &mut bitmap, gr)?;
         }
-        n if n > 1 => {
+        _ => {
             let region = TextRegionParams {
                 sbhuff: false,
                 sbrefine: true,
@@ -610,7 +618,7 @@ fn aggregate<'s>(
                 transposed: false,
                 refcorner: RefCorner::TopLeft,
                 sbdsoffset: 0,
-                sbnuminstances: n as u32,
+                sbnuminstances: instances,
                 logsbstrips: 0,
                 sbstrips: 1,
                 sbrtemplate: params.sdrtemplate,
@@ -618,11 +626,6 @@ fn aggregate<'s>(
             };
             let mut coding = ArithmeticText { state, contexts };
             text::decode_text(&region, &mut coding, &mut bitmap, symbols, limits)?;
-        }
-        _ => {
-            return Err(Jbig2Error::InvalidData(
-                "aggregation of fewer than one symbol instance".into(),
-            ))
         }
     }
     Ok(bitmap)

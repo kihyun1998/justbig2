@@ -58,16 +58,27 @@ from ITU-T T.88 (08/2018) Annex E.3, A.2 and A.3 in #13.
 
 ## Integers past `i32`
 
-- T.88 Table A.1 lets the integer decoder's value reach
-  4436 + 2^32 - 1. `ArithIntCtx::decode` returns `i32`, and a value whose
-  magnitude does not fit comes back as `i32::MAX` or `-i32::MAX`. The
-  decoder before #13 did the same (measured with the test encoder,
-  2026-12-07). The current decoder keeps it so that the change does not alter
-  what callers get. Held by `a_value_past_i32_saturates` in
-  `src/tests/arith_int.rs`.
-- Saturating, an `InvalidData` error and a wider type are open as one decision
-  for both integer decoders, on #12. `src/huffman.rs` wraps a value its
-  32-bit range offsets carry past `i32` (`huffman-decoding.md`).
+- T.88 Table A.1 lets the magnitude of a value reach 4436 + 2^32 - 1. The size
+  of each value is in the variable tables of the procedure that reads it:
+  - signed 32 bits: DT, DFS, IDS, RDW, RDH, RDX and RDY (Table 11), HCDH and DW
+    (Table 15);
+  - unsigned 32 bits: REFAGGNINST and EXRUNLENGTH (Table 15);
+  - unsigned, 3 bits for CURT and 1 for R (Table 11).
+- A value outside its size is `InvalidData`, neither saturated nor wrapped (the
+  maintainer's decision, 2026-12-23, #10). DT is checked once it is multiplied
+  by SBSTRIPS (`text-region-decoding.md`). `ArithIntCtx::decode` returns
+  `i32` and refuses a value outside it; -2^31 is returned as it is, since
+  signed values are two's complement (5.4.4). `decode_wide` gives the value
+  whole, and `unsigned_number` in `src/text.rs` reads the two unsigned 32-bit
+  ones with it (`symbol-dictionary-decoding.md`).
+- Before #10, `decode` returned `i32::MAX` or `-i32::MAX` for a value whose
+  magnitude did not fit, -2^31 included, and a symbol could be drawn in the
+  wrong place without an error.
+- Not chosen (#10): refusing every value outside `i32`, which refuses run
+  lengths and instance counts Table 15 allows; returning `i64` from `decode`,
+  which changes a public signature and draws streams that break Table 11.
+- Held by `a_value_past_i32_is_invalid_data` and
+  `the_ends_of_i32_decode_as_they_are` in `src/tests/arith_int.rs`.
 
 ## The test encoder
 

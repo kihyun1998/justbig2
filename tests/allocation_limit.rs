@@ -280,7 +280,8 @@ fn text_region_of_no_instances() -> Vec<u8> {
     let arithmetic_from_the_top_left = [0, 0x10];
     data.extend_from_slice(&arithmetic_from_the_top_left);
     data.extend_from_slice(&0u32.to_be_bytes());
-    data.extend_from_slice(&[0; 4]);
+    let end_marker_alone = [0xFF, 0xAC];
+    data.extend_from_slice(&end_marker_alone);
     data
 }
 

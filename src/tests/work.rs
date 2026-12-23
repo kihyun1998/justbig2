@@ -5,7 +5,9 @@ use super::generic::Rng;
 use super::halftone::{grid, halftone_region, Grid};
 use super::image::black;
 use super::refinement::{encode_decisions, params_with_grat};
-use super::symbol_dict::{segment_data, template_0, Coder, TEMPLATE_0_AT};
+use super::symbol_dict::{
+    segment_data, template_0, Coder, REFINEMENT_AGGREGATE, TEMPLATE_0_AT, TEMPLATE_0_AT_AND_SDRAT,
+};
 use super::text::{dictionary_of, REFINE};
 use super::{generic, refinement};
 use crate::arith::{ArithCx, ArithState};
@@ -22,7 +24,7 @@ use crate::{decode_embedded, decode_embedded_with_globals};
 
 const LIMIT: usize = 16 << 20;
 const MANY: u32 = 1 << 20;
-const TOP_LEFT: u16 = 1 << 4;
+pub(super) const TOP_LEFT: u16 = 1 << 4;
 
 const STEPS_PER_BYTE: u64 = 16;
 
@@ -51,11 +53,17 @@ fn assert_steps(what: &str, steps: u64, bytes: u64) {
     );
 }
 
-fn white_symbol(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn white_symbol(width: u32, height: u32) -> Vec<u8> {
     dictionary_of(&[Jbig2Image::new(width, height)])
 }
 
-fn text_data(width: u32, height: u32, flags: u16, instances: u32, coded: &[u8]) -> Vec<u8> {
+pub(super) fn text_data(
+    width: u32,
+    height: u32,
+    flags: u16,
+    instances: u32,
+    coded: &[u8],
+) -> Vec<u8> {
     let mut data = region_info(width, height, 0, 0);
     data.extend_from_slice(&flags.to_be_bytes());
     if flags & REFINE != 0 {
@@ -528,8 +536,15 @@ fn excessive_drawing_is_refused_without_a_limit_too() {
 }
 
 fn aggregates(symbols: u32, side: u32, instances: u32) -> Vec<u8> {
-    let refinement_aggregate = 0x0002;
-    let nominal_at = [-1; 4];
+    aggregates_stating(i64::from(instances), symbols, side, instances)
+}
+
+pub(super) fn aggregates_stating(
+    refaggninst: i64,
+    symbols: u32,
+    side: u32,
+    instances: u32,
+) -> Vec<u8> {
     let n_all = symbols + 1;
     let id_bits = 32 - (n_all - 1).leading_zeros();
     let mut coder = Coder::new(id_bits);
@@ -537,7 +552,7 @@ fn aggregates(symbols: u32, side: u32, instances: u32) -> Vec<u8> {
     for i in 0..symbols {
         let delta_width = if i == 0 { side as i32 } else { 0 };
         coder.int("IADW", Some(delta_width));
-        coder.int("IAAI", Some(instances as i32));
+        coder.wide("IAAI", Some(refaggninst));
         coder.int("IADT", Some(0)).int("IADT", Some(0));
         coder.int("IAFS", Some(0)).id(0).int("IARI", Some(0));
         for _ in 1..instances {
@@ -548,8 +563,8 @@ fn aggregates(symbols: u32, side: u32, instances: u32) -> Vec<u8> {
     }
     coder.int("IADW", None);
     coder.int("IAEX", Some(1)).int("IAEX", Some(symbols as i32));
-    let at = [&TEMPLATE_0_AT[..], &nominal_at].concat();
-    let data = segment_data(refinement_aggregate, &at, symbols, symbols, &coder.finish());
+    let at = &TEMPLATE_0_AT_AND_SDRAT;
+    let data = segment_data(REFINEMENT_AGGREGATE, at, symbols, symbols, &coder.finish());
     segment(2, 0, &[1], &data)
 }
 

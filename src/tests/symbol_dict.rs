@@ -149,13 +149,20 @@ fn parse_params_with_refagg() {
 
 use std::collections::HashMap;
 
+use super::api::page_rows;
 use super::arith::MqEncoder;
 use super::arith_int::encode_value;
+use super::budget::{
+    embedded, end_of_page, is_invalid_data, page_info, referring_segment, segment,
+};
 use super::generic::{random_image, rows, Rng, FIGURE_H4_A, FIGURE_H4_B};
 use super::mmr::annex_h_segment_data;
 use super::refinement::image;
+use super::text::dictionary_of;
+use super::work::{aggregates_stating, text_data, white_symbol, TOP_LEFT};
 use crate::arith::ArithCx;
 use crate::budget::Budget;
+use crate::decode_embedded;
 use crate::error::Jbig2Error;
 use crate::generic::GenericRegionParams;
 use crate::image::ComposeOp;
@@ -189,6 +196,10 @@ impl Coder {
     }
 
     pub(super) fn int(&mut self, procedure: &'static str, value: Option<i32>) -> &mut Self {
+        self.wide(procedure, value.map(i64::from))
+    }
+
+    pub(super) fn wide(&mut self, procedure: &'static str, value: Option<i64>) -> &mut Self {
         let contexts = self.integers.entry(procedure).or_insert([0; 512]);
         encode_value(&mut self.mq, contexts, value);
         self
@@ -244,6 +255,8 @@ pub(super) fn segment_data(
 }
 
 pub(super) const TEMPLATE_0_AT: [i8; 8] = [3, -1, -3, -1, 2, -2, -2, -2];
+pub(super) const TEMPLATE_0_AT_AND_SDRAT: [i8; 12] = [3, -1, -3, -1, 2, -2, -2, -2, -1, -1, -1, -1];
+pub(super) const REFINEMENT_AGGREGATE: u16 = 0x0002;
 
 pub(super) fn template_0() -> GenericRegionParams {
     GenericRegionParams {
@@ -582,11 +595,11 @@ fn an_out_of_band_height_class_delta_height_is_invalid_data() {
     assert!(is_invalid(decode(&data, &[])));
 }
 
-fn exporting(runs: &[i32], exported: u32) -> crate::Result<SymbolDict> {
+fn exporting(runs: &[i64], exported: u32) -> crate::Result<SymbolDict> {
     let mut coder = one_symbol_coder(0);
     coder.int("IADW", None);
     for &run in runs {
-        coder.int("IAEX", Some(run));
+        coder.wide("IAEX", Some(run));
     }
     decode(
         &segment_data(0, &TEMPLATE_0_AT, exported, 1, &coder.finish()),
@@ -603,6 +616,10 @@ fn export_runs_must_end_on_the_last_symbol_and_export_sdnumexsyms() {
         "run past the last symbol"
     );
     assert!(is_invalid(exporting(&[-1], 0)), "negative run");
+    assert!(
+        is_invalid(exporting(&[0, (1 << 32) + 1], 1)),
+        "run past 32 bits"
+    );
     assert!(is_invalid(exporting(&[0, 1], 0)), "more than SDNUMEXSYMS");
     assert!(is_invalid(exporting(&[1], 1)), "fewer than SDNUMEXSYMS");
 }
@@ -622,6 +639,33 @@ fn export_runs_are_limited_to_the_symbols_and_one() {
         is_invalid(exporting(&[0, 0, 1], 0)),
         "a third run for one symbol"
     );
+}
+
+#[test]
+fn an_export_run_past_i32_reaches_the_symbol_after_it() {
+    let (symbols, references) = (1 << 16, (1 << 15) + 1);
+    let all_but_the_last = (1 << 31) + (1 << 16) - 1;
+    let mut dictionary = vec![Jbig2Image::new(1, 1); symbols];
+    dictionary[symbols - 1] = image(&["#"]);
+    let mut coder = Coder::new(0);
+    coder
+        .wide("IAEX", Some(all_but_the_last))
+        .int("IAEX", Some(1));
+    let last_symbol = segment_data(0, &TEMPLATE_0_AT, 1, 0, &coder.finish());
+    let mut coder = Coder::new(0);
+    coder.int("IADT", Some(0)).int("IADT", Some(1));
+    coder.int("IAFS", Some(5)).id(0).int("IADS", None);
+    let text = text_data(8, 2, TOP_LEFT, 1, &coder.finish());
+    let pages = decode_embedded(&embedded(&[
+        page_info(8, 2, 0),
+        dictionary_of(&dictionary),
+        referring_segment(2, 0, 1, references, &last_symbol),
+        segment(3, 6, &[2], &text),
+        end_of_page(4),
+    ]))
+    .unwrap();
+    let drawn = page_rows(&pages[0], (0, 0), (8, 2));
+    assert_eq!(drawn, ["........", ".....#.."]);
 }
 
 fn exporting_of_six_input_symbols(runs: &[i32], exported: u32) -> crate::Result<SymbolDict> {
@@ -683,6 +727,25 @@ fn aggregation_of_fewer_than_one_instance_is_invalid_data() {
 }
 
 #[test]
+fn an_instance_count_past_i32_is_read_whole() {
+    let (symbols, side, coded_instances) = (1, 1, 2000);
+    let segments = |refaggninst| {
+        let dictionary = aggregates_stating(refaggninst, symbols, side, coded_instances);
+        [white_symbol(side, side), dictionary]
+    };
+    for refaggninst in [2000, 1 << 31, (1 << 32) - 1] {
+        assert_eq!(
+            decode_embedded(&embedded(&segments(refaggninst))).map(|_| ()),
+            Err(Jbig2Error::ExcessiveWork),
+            "{refaggninst}"
+        );
+    }
+    for refaggninst in [2000 - (1 << 32), -(1 << 31), 0, 1 << 32, (1 << 32) + 2000] {
+        assert!(is_invalid_data(&segments(refaggninst)), "{refaggninst}");
+    }
+}
+
+#[test]
 fn a_symbol_id_past_the_symbols_decoded_so_far_is_invalid_data() {
     let mut coder = Coder::new(1);
     coder
@@ -702,9 +765,30 @@ fn a_symbol_id_past_the_symbols_decoded_so_far_is_invalid_data() {
 }
 
 #[test]
-fn a_segment_shorter_than_its_header_is_invalid_data() {
-    let data = segment_data(0, &TEMPLATE_0_AT, 1, 1, &[]);
-    assert!(is_invalid(decode(&data[..data.len() - 1], &[])));
+fn a_dictionary_cut_inside_its_parameters_is_invalid_data() {
+    let huffman = 0x0001;
+    let (template_2, refinement_template_1) = (2 << 10, 1 << 12);
+    for (flags, at) in [
+        (0, &TEMPLATE_0_AT[..]),
+        (template_2, &TEMPLATE_0_AT[..2]),
+        (REFINEMENT_AGGREGATE, &TEMPLATE_0_AT_AND_SDRAT),
+        (REFINEMENT_AGGREGATE | refinement_template_1, &TEMPLATE_0_AT),
+        (huffman, &[]),
+    ] {
+        let parameters = segment_data(flags, at, 0, 0, &[]);
+        let decoded =
+            |data: &[u8]| decode_embedded(&segment(0, 0, &[], data)).map(|pages| pages.len());
+        assert_eq!(decoded(&parameters), Ok(0), "flags {flags:#06x}");
+        for end in 0..parameters.len() {
+            assert_eq!(
+                decoded(&parameters[..end]),
+                Err(Jbig2Error::InvalidData(
+                    "symbol dictionary segment too short".into()
+                )),
+                "flags {flags:#06x}, {end} bytes"
+            );
+        }
+    }
 }
 
 #[test]

@@ -154,13 +154,12 @@ impl TextRegionParams {
 /// set, since a Huffman-coded region has no arithmetic decoder state to read
 /// from ([`Decoder`](crate::Decoder) decodes one from its segment), and
 /// with [`Jbig2Error::InvalidData`] where the data is not a text region
-/// T.88 6.4 can decode: an out-of-band value where a number is
-/// coded, a symbol ID that names no symbol of SBSYMS (an empty slot of a
-/// dictionary included), more symbol instances than SBNUMINSTANCES, a
-/// negative CURT (Table 11 makes it unsigned), a refinement indicator other
-/// than 0 or 1, a refined bitmap of negative
-/// size, or a refinement that `refinement::decode_refinement_region`
-/// refuses.
+/// T.88 6.4 can decode: an out-of-band value where a number is coded, a value
+/// outside the size Table 11 gives it (signed 32 bits, for DT once multiplied
+/// by SBSTRIPS; 0 to 7 for CURT; 0 or 1 for a refinement indicator), a symbol
+/// ID that names no symbol of SBSYMS (an empty slot of a dictionary included),
+/// more symbol instances than SBNUMINSTANCES, a refined bitmap of negative
+/// size, or a refinement that `refinement::decode_refinement_region` refuses.
 ///
 /// Never fails with [`Jbig2Error::ExcessiveWork`], which depends on the size
 /// of a segment: what is drawn here is bounded only by SBNUMINSTANCES and the
@@ -328,7 +327,19 @@ fn refinement_contexts(gr: &mut Vec<ArithCx>, template: u8) -> &mut [ArithCx] {
 pub(crate) fn number(decoder: &mut ArithIntCtx, state: &mut ArithState, what: &str) -> Result<i32> {
     decoder
         .decode(state)?
-        .ok_or_else(|| Jbig2Error::InvalidData(alloc::format!("out-of-band value for {what}")))
+        .ok_or_else(|| huffman::out_of_band(what))
+}
+
+pub(crate) fn unsigned_number(
+    decoder: &mut ArithIntCtx,
+    state: &mut ArithState,
+    what: &str,
+) -> Result<u32> {
+    let value = decoder
+        .decode_wide(state)?
+        .ok_or_else(|| huffman::out_of_band(what))?;
+    u32::try_from(value)
+        .map_err(|_| Jbig2Error::InvalidData(alloc::format!("{what} outside 0 to 2^32 - 1")))
 }
 
 pub(crate) struct RefinementDeltas {
@@ -524,7 +535,7 @@ pub(crate) fn decode_text<'s>(
     let mut firsts: i128 = 0;
     let mut instances: u32 = 0;
     while instances != params.sbnuminstances {
-        stript += i128::from(coding.delta_t()?) * strips;
+        stript += i128::from(strip_dt(params, coding)?);
         let mut curs = 0;
         let mut first = true;
         loop {
@@ -549,9 +560,9 @@ pub(crate) fn decode_text<'s>(
             } else {
                 coding.cur_t(params.logsbstrips)?
             };
-            if curt < 0 {
+            if !(0..=7).contains(&curt) {
                 return Err(Jbig2Error::InvalidData(
-                    "negative symbol instance T (CURT)".into(),
+                    "symbol instance T (CURT) outside 0 to 7".into(),
                 ));
             }
             let ti = stript + i128::from(curt);
@@ -601,6 +612,12 @@ pub(crate) fn decode_text<'s>(
         }
     }
     Ok(())
+}
+
+fn strip_dt(params: &TextRegionParams, coding: &mut impl TextCoding) -> Result<i32> {
+    let dt = i64::from(coding.delta_t()?) * i64::from(params.sbstrips);
+    i32::try_from(dt)
+        .map_err(|_| Jbig2Error::InvalidData("strip delta T (DT) outside -2^31 to 2^31 - 1".into()))
 }
 
 fn refine_instance(

@@ -23,8 +23,8 @@ Huffman-coded region does not have, so it answers SBHUFF 1 with
   are drawn and the strip is closed. An instance past SBNUMINSTANCES is
   `InvalidData`.
 - CURT comes from IAIT only when SBSTRIPS is above 1; otherwise it is 0
-  (6.4.9). Table 11 makes CURT unsigned, so a negative one is
-  `InvalidData`.
+  (6.4.9). Table 11 gives CURT 3 unsigned bits, so one outside 0 to 7 is
+  `InvalidData` (`a_cur_t_outside_its_3_bits_is_invalid_data`).
 - CURS moves before and after each instance as 6.4.5 vi) and xi) say: by
   the width less one for a non-transposed region whose REFCORNER is on the
   right (before) or the left (after), and by the height less one for a
@@ -79,12 +79,20 @@ Huffman-coded region does not have, so it answers SBHUFF 1 with
 
 ## Values past `i32`
 
-- STRIPT, FIRSTS, CURS and TI are sums of `i32` values times SBSTRIPS, which
-  can pass `i32`. They are computed exactly in `i128` and clamped to `i64`,
-  so a sum past `i64` places the symbol at the far edge, outside the region.
-  Whether such a sum should be `InvalidData`, wrap, or be clipped as now is
-  #12's open question (#10 asks it of the text region); this note records
-  what the code does and does not decide it.
+- A value outside the size Table 11 gives it is `InvalidData` in both codings
+  (`arithmetic-decoding.md`, "Integers past `i32`"). Held by
+  `a_first_s_past_i32_is_invalid_data_even_where_the_next_delta_s_returns`.
+- DT is the value read times SBSTRIPS (6.4.6; 6.4.5 step 4 b) calls that the
+  decoded value), so its 32 bits are checked after the multiplication (the
+  maintainer's decision, 2026-12-23, #10). The initial STRIPT is read the same
+  way, but it is no DT: it is kept exact, as the sums are. Held by
+  `a_delta_t_past_i32_once_multiplied_by_sbstrips_is_invalid_data`.
+- STRIPT, FIRSTS, CURS and TI are sums of such values and can pass `i32`. They
+  are computed exactly in `i128` and clamped to `i64`, so a symbol outside the
+  region is clipped, and one whose sum comes back into the region is drawn
+  there (`an_s_past_i32_and_back_places_the_symbol_where_the_sum_says` and its
+  twin for T). This was kept in #10; what Table 11 says of the sums is under
+  *Not checked*.
 
 ## Refinement
 
@@ -146,8 +154,13 @@ Huffman-coded region does not have, so it answers SBHUFF 1 with
 - That the number of user-supplied tables the Huffman flags select equals the
   number of tables segments the region refers to (7.4.3.1.6): a region that
   selects none and refers to one is decoded.
-- That CURT is below SBSTRIPS in arithmetic coding, and the reserved bit 15
-  of the Huffman flags.
+- That STRIPT, FIRSTS, CURS, SI and TI fit the signed 32 bits Table 11 gives
+  them. No clause read says what a sum outside them does.
+- That GRREFERENCEDX and GRREFERENCEDY, the sums under *Refinement*, fit the
+  signed 32 bits Table 6 gives them. They are computed in `i64`.
+- That CURT is below SBSTRIPS in arithmetic coding: one from SBSTRIPS to 7 is
+  taken as it is.
+- The reserved bit 15 of the Huffman flags.
 - That a refined instance's data is as long as its size says (6.4.11 step 7).
   The arithmetic decoder reads ahead of the decision it returns and is fed
   1-bits past the end (`arithmetic-decoding.md`), so the bytes it has taken do
