@@ -104,7 +104,17 @@ pub fn decode(data: &[u8]) -> Result<Vec<Page>> {
 /// refinement/aggregate-coded dictionary, the symbol ID table of each
 /// Huffman-coded text region, each pattern dictionary's collective bitmap,
 /// pattern slots and patterns, and each halftone region's bitmap, skip mask,
-/// gray-scale bitplanes and gray-scale values.
+/// gray-scale bitplanes and gray-scale values, and the lists built from the
+/// input: the segments and pages and what finds them by number, the segment
+/// numbers each segment refers to, the symbol dictionaries a segment refers to,
+/// the changing elements of the MMR-coded rows and the returned `Vec`.
+///
+/// Not counted: the input not yet decoded and one copy of each segment's data
+/// (together at most about 3 bytes for each byte of input), what the buffer of
+/// a page of unknown height takes beyond its bitmap while it grows (up to 2
+/// more times the bitmap), the arithmetic decoder's contexts (less than 70 KiB
+/// at a time), and the segments given to [`Decoder::set_global_segments`] with
+/// the index made for them.
 pub fn decode_with_limit(data: &[u8], limit: usize) -> Result<Vec<Page>> {
     decode_file(Decoder::new_with_limit(limit), data)
 }
@@ -148,7 +158,7 @@ pub fn decode_embedded_with_globals_and_limit(
 
 fn decode_file(mut decoder: Decoder, data: &[u8]) -> Result<Vec<Page>> {
     decoder.write(data)?;
-    Ok(completed_pages(decoder))
+    completed_pages(decoder)
 }
 
 fn decode_stream(mut decoder: Decoder, globals: Option<&[u8]>, data: &[u8]) -> Result<Vec<Page>> {
@@ -157,11 +167,13 @@ fn decode_stream(mut decoder: Decoder, globals: Option<&[u8]>, data: &[u8]) -> R
     }
     decoder.write(data)?;
     decoder.finish()?;
-    Ok(completed_pages(decoder))
+    completed_pages(decoder)
 }
 
-fn completed_pages(mut decoder: Decoder) -> Vec<Page> {
-    core::iter::from_fn(|| decoder.page()).collect()
+fn completed_pages(mut decoder: Decoder) -> Result<Vec<Page>> {
+    let mut pages = decoder.budget.list_of(decoder.pages.completed())?;
+    pages.extend(core::iter::from_fn(|| decoder.page()));
+    Ok(pages)
 }
 
 #[cfg(test)]

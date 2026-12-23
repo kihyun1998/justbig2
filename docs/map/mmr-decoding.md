@@ -36,8 +36,10 @@ How `src/mmr.rs` reads MMR-coded data. It was written in #14 from ITU-T T.88
   lists holds at most 8 positions (32 bytes) per byte of data. A list's
   capacity can reach about twice its length: measured on 2026-12-07, 9
   positions left a capacity of 16 and 13,825 positions one of 16,384. The
-  lists are not counted against the allocation limit
-  (`allocation-budget.md`).
+  lists are charged to the allocation limit as they grow, which replaces #14's
+  choice to leave them out (#27, `allocation-budget.md`). The public
+  `decode_generic_mmr` and `decode_halftone_mmr` take no budget and have no
+  limit.
 - Decoding the MMR data of `F01_200_TT9` (16,616 bytes, 1728x2339) takes
   about 1.9 ms in a release build (mean of 20 on 2026-12-07; the whole
   arithmetic-coded `F01_200_TT10` takes about 44 ms there).

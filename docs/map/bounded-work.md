@@ -22,10 +22,11 @@ refused.
   (`grid_indices`). An MMR bitmap of width 0 needs no such case: each row
   takes at least one bit, and the rows end with the data.
 - **Finding a segment, a page or a symbol.** `Segments` and `Pages` in
-  `src/store.rs` keep maps from a number to an index, and `Pages` keeps the
-  sets of open and of complete pages. `SymbolTable` in `src/symbol_dict.rs`
-  finds a symbol of several dictionaries by binary search over the running
-  sums of their sizes. What is found is what the walks found: of two segments
+  `src/store.rs` keep an index by number (*The index by number*). `Pages` also
+  keeps the position of the first open page, which only moves forward since a
+  page never opens again, and a heap of the complete ones. `SymbolTable` in
+  `src/symbol_dict.rs` finds a symbol of several dictionaries by binary search
+  over the running sums of their sizes. What is found is what the walks found: of two segments
   with one number the first, the stream's before the globals', and pages are
   handed out in the order they began.
 - **Reading many segments from one write.** `Unread` in `src/store.rs` moves
@@ -34,6 +35,29 @@ refused.
 - **Composition** works on bytes (`region-composition.md`).
 - **Export runs** are limited by the number of symbols to export
   (`symbol-dictionary-decoding.md`).
+
+## The index by number
+
+`ByNumber` in `src/store.rs` is a binary tree held in one `Vec`. Node n is item
+n of the list it indexes, and holds that item's number and the next node for a 0
+and for a 1 bit; 0 means there is none, since the root is nobody's next. A look-up
+compares the node's number, and otherwise follows the number's next bit, the
+lowest first.
+
+- **Bounded whatever the order.** Each step uses up one of the number's 32 bits,
+  so a look-up or an insertion visits at most 33 nodes, and nothing already in
+  the tree moves. T.88 does not promise that numbers ascend in the embedded
+  organisation, so a sorted list that is only appended to is not safe, and one
+  that is inserted into moves its tail. A hash table has no such bound without a
+  random seed, which `no_std` does not give. Starting from the lowest bit keeps
+  consecutive numbers, the usual case, about log2 n deep.
+- **Its size is known.** The nodes are one `Vec`, charged at its room
+  (`allocation-budget.md`): 24 bytes a node on a 64-bit target. A `BTreeMap`
+  does not say what it allocates.
+- A second item with the same number gets a node that nothing leads to, so the
+  first is the one found.
+- Held by
+  `the_first_segment_with_a_number_is_found_whatever_order_the_numbers_come_in`.
 
 ## The allowance of a segment
 
@@ -102,8 +126,6 @@ refused.
   against 34 ns for 1 × 1 (the fastest of 15 alternating runs; medians 83 and
   56 ns). From 8 × 12 pixels on it costs less (medians 294 against 1,673 ns;
   24 × 32: 975 against 13,636 ns).
-- `page_out` clones the finished page, and a page handed out keeps its bitmap
-  until the decoder is dropped.
 
 ## Not chosen (#24)
 
@@ -120,6 +142,13 @@ refused.
 `work::step` counts passes of the loops above, and `steps_of` reads the count,
 so the tests in `src/tests/work.rs` compare counts and not time. Outside
 `cfg(test)` `step` does nothing.
+
+They allow 16 steps for each byte of input. Bytes charged to the limit are not
+added: once the lists are charged (#27) they would loosen the bound enough that
+a linear search for a segment passed all 25 tests (measured in #27's review;
+with the input alone it fails two, 2026-12-23). The factor is 16 because a binary
+search among the 2,048 dictionaries of two of the tests takes 11 steps for a
+reference of one byte; it was 8 while charged bytes were added.
 
 ## Measured
 

@@ -117,6 +117,8 @@ Huffman-coded region does not have, so it answers SBHUFF 1 with
 - In a Huffman-coded region, in place of the IAID context, the symbol ID code
   lengths (SBNUMSYMS bytes) and a `usize` for each symbol with a code
   (`the_symbol_id_table_and_refined_bitmaps_of_a_huffman_region_are_charged`).
+- The table of the dictionaries it refers to, as *Lists built from the input*
+  in `allocation-budget.md` says.
 
 ## Checked against
 

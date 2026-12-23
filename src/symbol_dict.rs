@@ -194,7 +194,7 @@ impl SymbolDictParams {
 
 pub(crate) fn decode_symbol_dictionary(
     segment: &[u8],
-    input: &[&SymbolDict],
+    input: &SymbolTable,
     limits: &mut Limits,
 ) -> Result<SymbolDict> {
     let (mut params, flags, offset) = SymbolDictParams::parse_with_flags(segment)
@@ -220,9 +220,8 @@ pub(crate) fn decode_symbol_dictionary(
     } else {
         None
     };
-    params.sdnuminsyms = total_symbols(input)?;
+    params.sdnuminsyms = input.total()?;
     let n_input = params.sdnuminsyms;
-    let input = &SymbolTable::new(input);
     let n_all = n_input.checked_add(params.sdnumnewsyms).ok_or_else(|| {
         Jbig2Error::InvalidData("SDNUMINSYMS + SDNUMNEWSYMS overflows u32".into())
     })?;
@@ -305,15 +304,31 @@ pub(crate) struct SymbolTable<'a> {
 
 impl<'a> SymbolTable<'a> {
     pub(crate) fn new(dicts: &[&'a SymbolDict]) -> Self {
-        let mut end = 0;
-        let dicts_by_end = dicts
-            .iter()
-            .map(|&dict| {
-                end += u64::from(dict.n_symbols());
-                (end, dict)
-            })
-            .collect();
-        SymbolTable { dicts_by_end }
+        let mut table = SymbolTable {
+            dicts_by_end: Vec::with_capacity(dicts.len()),
+        };
+        dicts.iter().for_each(|dict| table.push(dict));
+        table
+    }
+
+    pub(crate) fn with_room_for(dicts: usize, budget: &mut Budget) -> Result<Self> {
+        Ok(SymbolTable {
+            dicts_by_end: budget.list_of(dicts)?,
+        })
+    }
+
+    pub(crate) fn push(&mut self, dict: &'a SymbolDict) {
+        let end = self.end() + u64::from(dict.n_symbols());
+        self.dicts_by_end.push((end, dict));
+    }
+
+    fn end(&self) -> u64 {
+        self.dicts_by_end.last().map_or(0, |&(end, _)| end)
+    }
+
+    pub(crate) fn total(&self) -> Result<u32> {
+        u32::try_from(self.end())
+            .map_err(|_| Jbig2Error::InvalidData("symbol count overflows u32".into()))
     }
 
     pub(crate) fn glyph(&self, id: u32) -> Option<&'a Jbig2Image> {
@@ -326,14 +341,6 @@ impl<'a> SymbolTable<'a> {
         let from_end = u32::try_from(end - id).ok()?;
         dict.glyph(dict.n_symbols().checked_sub(from_end)?)
     }
-}
-
-pub(crate) fn total_symbols(dicts: &[&SymbolDict]) -> Result<u32> {
-    dicts.iter().try_fold(0u32, |total, dict| {
-        total
-            .checked_add(dict.n_symbols())
-            .ok_or_else(|| Jbig2Error::InvalidData("symbol count overflows u32".into()))
-    })
 }
 
 fn export_runs(
@@ -462,7 +469,7 @@ fn huffman_symbols(
         if bmsize == 0 {
             collective.data.copy_from_slice(bitmap);
         } else {
-            mmr::decode_generic_mmr(bitmap, &mut collective)?;
+            mmr::decode_mmr_bitmap(bitmap, &mut collective, budget)?;
         }
         position += length;
         let mut x: i64 = 0;

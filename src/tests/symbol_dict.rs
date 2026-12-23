@@ -160,7 +160,7 @@ use crate::error::Jbig2Error;
 use crate::generic::GenericRegionParams;
 use crate::image::ComposeOp;
 use crate::refinement::{refinement_stats_size, RefinementRegionParams};
-use crate::symbol_dict::decode_symbol_dictionary;
+use crate::symbol_dict::{decode_symbol_dictionary, SymbolTable};
 use crate::work::{Allowance, Limits};
 
 pub(super) const FIGURE_H2: [&str; 8] = [
@@ -264,7 +264,11 @@ pub(super) fn with_budget(budget: &mut Budget) -> Limits<'_> {
 }
 
 fn decode(data: &[u8], input: &[&SymbolDict]) -> crate::Result<SymbolDict> {
-    decode_symbol_dictionary(data, input, &mut with_budget(&mut Budget::unlimited()))
+    decode_symbol_dictionary(
+        data,
+        &SymbolTable::new(input),
+        &mut with_budget(&mut Budget::unlimited()),
+    )
 }
 
 fn glyph_rows(dict: &SymbolDict, id: u32) -> Vec<String> {
@@ -766,7 +770,12 @@ fn a_dictionary_of_no_symbols_codes_nothing() {
 fn spent(data: &[u8], input: &[&SymbolDict]) -> usize {
     let limit = 1 << 20;
     let mut budget = Budget::new(limit);
-    decode_symbol_dictionary(data, input, &mut with_budget(&mut budget)).unwrap();
+    decode_symbol_dictionary(
+        data,
+        &SymbolTable::new(input),
+        &mut with_budget(&mut budget),
+    )
+    .unwrap();
     limit - budget.remaining().unwrap()
 }
 
@@ -775,10 +784,11 @@ const SLOT: usize = core::mem::size_of::<Option<Jbig2Image>>();
 #[test]
 fn every_bitmap_and_slot_of_a_dictionary_is_charged() {
     let mmr_collective_5x8 = 8;
+    let two_lists_of_changing_elements = 2 * 4 * core::mem::size_of::<u32>();
     let symbol_5x8 = 8;
     assert_eq!(
         spent(annex_h_segment_data(0), &[]),
-        2 * SLOT + mmr_collective_5x8 + symbol_5x8,
+        2 * SLOT + mmr_collective_5x8 + two_lists_of_changing_elements + symbol_5x8,
         "Huffman, MMR"
     );
 

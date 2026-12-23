@@ -1,10 +1,13 @@
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BinaryHeap;
+use alloc::vec;
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 use core::ops::{Index, IndexMut};
 
 use crate::budget::Budget;
 use crate::decoder::StoredSegment;
 use crate::error::Result;
+use crate::image::Jbig2Image;
 use crate::page::{Page, PageState};
 use crate::work;
 
@@ -49,27 +52,106 @@ impl Unread {
     }
 }
 
+const NO_NODE: usize = 0;
+
+struct Node {
+    number: u32,
+    next_by_bit: [usize; 2],
+}
+
+enum Place {
+    Taken(usize),
+    After { node: usize, bit: usize },
+    Root,
+}
+
+#[derive(Default)]
+struct ByNumber {
+    nodes: Vec<Node>,
+}
+
+impl ByNumber {
+    fn with_room_for(n: usize) -> Self {
+        ByNumber {
+            nodes: Vec::with_capacity(n),
+        }
+    }
+
+    fn make_room(&mut self, budget: &mut Budget) -> Result<()> {
+        budget.make_room(&mut self.nodes)
+    }
+
+    fn place(&self, number: u32) -> Place {
+        if self.nodes.is_empty() {
+            return Place::Root;
+        }
+        let mut index = 0;
+        let mut bits = number;
+        loop {
+            work::step(1);
+            let node = &self.nodes[index];
+            if node.number == number {
+                return Place::Taken(index);
+            }
+            let bit = (bits & 1) as usize;
+            bits >>= 1;
+            match node.next_by_bit[bit] {
+                NO_NODE => return Place::After { node: index, bit },
+                next => index = next,
+            }
+        }
+    }
+
+    fn find(&self, number: u32) -> Option<usize> {
+        match self.place(number) {
+            Place::Taken(index) => Some(index),
+            Place::After { .. } | Place::Root => None,
+        }
+    }
+
+    fn push(&mut self, number: u32) {
+        if let Place::After { node, bit } = self.place(number) {
+            self.nodes[node].next_by_bit[bit] = self.nodes.len();
+        }
+        self.nodes.push(Node {
+            number,
+            next_by_bit: [NO_NODE; 2],
+        });
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Segments {
     list: Vec<StoredSegment>,
     header_lengths: Vec<usize>,
-    first_by_number: BTreeMap<u32, usize>,
+    by_number: ByNumber,
 }
 
 impl Segments {
     pub(crate) fn already_decoded(list: Vec<StoredSegment>) -> Self {
-        let mut segments = Segments::default();
-        list.into_iter()
-            .for_each(|segment| segments.push(segment, 0));
-        segments
+        let mut by_number = ByNumber::with_room_for(list.len());
+        list.iter()
+            .for_each(|segment| by_number.push(segment.header.number));
+        Segments {
+            header_lengths: vec![0; list.len()],
+            list,
+            by_number,
+        }
     }
 
-    pub(crate) fn push(&mut self, segment: StoredSegment, header_length: usize) {
-        self.first_by_number
-            .entry(segment.header.number)
-            .or_insert(self.list.len());
+    pub(crate) fn push(
+        &mut self,
+        segment: StoredSegment,
+        header_length: usize,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        budget.make_room(&mut self.list)?;
+        budget.make_room(&mut self.header_lengths)?;
+        self.by_number.make_room(budget)?;
+        self.by_number.push(segment.header.number);
         self.list.push(segment);
         self.header_lengths.push(header_length);
+        Ok(())
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<&StoredSegment> {
@@ -77,10 +159,7 @@ impl Segments {
     }
 
     pub(crate) fn find(&self, number: u32) -> Option<&StoredSegment> {
-        work::step(1);
-        self.first_by_number
-            .get(&number)
-            .map(|&index| &self.list[index])
+        self.by_number.find(number).map(|index| &self.list[index])
     }
 
     pub(crate) fn length(&self, index: usize) -> usize {
@@ -115,33 +194,45 @@ pub(crate) struct DecodedPage {
 #[derive(Default)]
 pub(crate) struct Pages {
     list: Vec<DecodedPage>,
-    by_number: BTreeMap<u32, usize>,
-    open: BTreeSet<usize>,
-    complete: BTreeSet<usize>,
+    by_number: ByNumber,
+    first_open: usize,
+    complete: BinaryHeap<Reverse<usize>>,
 }
 
 impl Pages {
-    pub(crate) fn begin(&mut self, page: Page) {
-        let index = self.list.len();
-        self.by_number.insert(page.number, index);
-        self.open.insert(index);
+    pub(crate) fn begin(&mut self, page: Page, budget: &mut Budget) -> Result<()> {
+        budget.make_room(&mut self.list)?;
+        self.by_number.make_room(budget)?;
+        let room = self.list.capacity();
+        if self.complete.capacity() < room {
+            budget.charge_items::<Reverse<usize>>(room, "page list overflows")?;
+            self.complete.reserve_exact(room - self.complete.len());
+        }
+        self.by_number.push(page.number);
         self.list.push(DecodedPage {
             page,
             last_row_modified: None,
             region_since_end_row: false,
         });
+        Ok(())
     }
 
     pub(crate) fn complete(&mut self, index: usize, budget: &mut Budget) -> Result<()> {
         self.list[index].page.try_complete(budget)?;
-        self.open.remove(&index);
-        self.complete.insert(index);
+        self.complete.push(Reverse(index));
+        while self.first_open().is_some_and(|index| !self.is_open(index)) {
+            work::step(1);
+            self.first_open += 1;
+        }
         Ok(())
     }
 
+    pub(crate) fn completed(&self) -> usize {
+        self.complete.len()
+    }
+
     pub(crate) fn find(&self, number: u32) -> Option<usize> {
-        work::step(1);
-        self.by_number.get(&number).copied()
+        self.by_number.find(number)
     }
 
     pub(crate) fn is_open(&self, index: usize) -> bool {
@@ -149,15 +240,17 @@ impl Pages {
     }
 
     pub(crate) fn first_open(&self) -> Option<usize> {
-        work::step(1);
-        self.open.first().copied()
+        (self.first_open < self.list.len()).then_some(self.first_open)
     }
 
-    pub(crate) fn hand_out(&mut self) -> Option<&Page> {
+    pub(crate) fn hand_out(&mut self) -> Option<Jbig2Image> {
         work::step(1);
-        let page = &mut self.list[self.complete.pop_first()?].page;
+        let Reverse(index) = self.complete.pop()?;
+        let page = &mut self.list[index].page;
         page.state = PageState::Returned;
-        Some(page)
+        let mut image = page.image.take()?;
+        image.data.shrink_to_fit();
+        Some(image)
     }
 }
 

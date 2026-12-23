@@ -1,6 +1,7 @@
 use super::budget::{
     embedded, end_of_page, page_info, referring_segment, region_info, segment, text_region_at,
 };
+use super::generic::Rng;
 use super::halftone::{grid, halftone_region, Grid};
 use super::image::black;
 use super::refinement::{encode_decisions, params_with_grat};
@@ -23,36 +24,30 @@ const LIMIT: usize = 16 << 20;
 const MANY: u32 = 1 << 20;
 const TOP_LEFT: u16 = 1 << 4;
 
-const STEPS_PER_BYTE: u64 = 8;
+const STEPS_PER_BYTE: u64 = 16;
 
 struct Decoded {
     result: Result<()>,
     steps: u64,
-    charged: u64,
 }
 
 fn decode(stream: &[u8]) -> Decoded {
     let mut decoder = Decoder::new_embedded_with_limit(LIMIT);
     let (result, steps) = steps_of(|| decoder.write(stream).and_then(|()| decoder.finish()));
-    let charged = LIMIT - decoder.budget.remaining().unwrap();
-    Decoded {
-        result,
-        steps,
-        charged: charged as u64,
-    }
+    Decoded { result, steps }
 }
 
 fn assert_bounded(what: &str, segments: &[Vec<u8>]) {
     let stream = embedded(segments);
     let decoded = decode(&stream);
     assert_eq!(decoded.result, Ok(()), "{what}");
-    assert_steps(what, decoded.steps, stream.len() as u64 + decoded.charged);
+    assert_steps(what, decoded.steps, stream.len() as u64);
 }
 
 fn assert_steps(what: &str, steps: u64, bytes: u64) {
     assert!(
         steps <= STEPS_PER_BYTE * bytes,
-        "{what}: {steps} steps for {bytes} bytes read and charged"
+        "{what}: {steps} steps for {bytes} bytes read"
     );
 }
 
@@ -252,6 +247,57 @@ fn a_segment_referring_to_many_finds_each_without_a_scan() {
     assert_bounded("references", &segments);
 }
 
+const LONGEST_LOOK_UP: u64 = 33;
+
+#[test]
+fn the_first_segment_with_a_number_is_found_whatever_order_the_numbers_come_in() {
+    let n = 3000;
+    let mut rng = Rng(1);
+    let orders: [(&str, Vec<u32>); 6] = [
+        ("ascending", (0..n).collect()),
+        ("descending", (0..n).rev().collect()),
+        ("alike in their low bits", (0..n).map(|i| i << 18).collect()),
+        (
+            "powers of two",
+            core::iter::once(0)
+                .chain((0..32).rev().map(|i| 1 << i))
+                .collect(),
+        ),
+        (
+            "scattered",
+            (0..n).map(|_| rng.below(1 << 31) as u32).collect(),
+        ),
+        ("repeated", (0..n).map(|_| rng.below(500) as u32).collect()),
+    ];
+    for (order, numbers) in orders {
+        let position = |at: usize| (at as u32).to_be_bytes();
+        let stream: Vec<u8> = (0..)
+            .zip(&numbers)
+            .flat_map(|(at, &number)| segment(number, PROFILE, &[], &position(at)))
+            .collect();
+        let mut decoder = Decoder::new_embedded();
+        let (written, steps) = steps_of(|| decoder.write(&stream));
+        written.unwrap();
+        assert_steps(order, steps, stream.len() as u64);
+
+        let mut first_with = std::collections::HashMap::new();
+        for (at, &number) in numbers.iter().enumerate() {
+            first_with.entry(number).or_insert(position(at));
+        }
+        for &number in &numbers {
+            let (found, steps) = steps_of(|| decoder.segments.find(number));
+            assert_eq!(
+                found.unwrap().data,
+                first_with[&number],
+                "{order}: {number}"
+            );
+            assert!(steps <= LONGEST_LOOK_UP, "{order}: {steps} steps");
+        }
+        let absent = u32::MAX;
+        assert!(decoder.segments.find(absent).is_none(), "{order}");
+    }
+}
+
 fn small_page(page: u32) -> Vec<u8> {
     on_page(numbered(page_info(1, 1, 0), 2 * page), page)
 }
@@ -289,6 +335,26 @@ fn many_pages_each_taken_as_it_ends_are_found_without_a_scan() {
         }
     });
     assert_steps("pages", steps, bytes);
+}
+
+#[test]
+fn open_pages_ended_last_first_and_each_taken_are_found_without_a_scan() {
+    let pages = 2000;
+    let begun = embedded(&(1..=pages).map(small_page).collect::<Vec<_>>());
+    let mut decoder = Decoder::new_embedded();
+    decoder.write(&begun).unwrap();
+    let mut bytes = begun.len() as u64;
+    let ((), steps) = steps_of(|| {
+        for page in (1..=pages).rev() {
+            let end = end_of(page);
+            bytes += end.len() as u64;
+            decoder.write(&end).unwrap();
+            assert!(decoder.page_out().is_some());
+        }
+        decoder.finish().unwrap();
+    });
+    assert!(decoder.page_out().is_none());
+    assert_steps("pages ended last first", steps, bytes);
 }
 
 #[test]

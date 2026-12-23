@@ -176,14 +176,15 @@ pub fn decode_text_region(
         budget: &mut Budget::unlimited(),
         allowance: Allowance::unlimited(),
     };
-    decode_text_region_within(params, state, image, dicts, sbnumsyms, limits)
+    let table = &SymbolTable::new(dicts);
+    decode_text_region_within(params, state, image, table, sbnumsyms, limits)
 }
 
 pub(crate) fn decode_text_region_within(
     params: &TextRegionParams,
     state: &mut ArithState,
     image: &mut Jbig2Image,
-    dicts: &[&SymbolDict],
+    table: &SymbolTable,
     sbnumsyms: u32,
     limits: &mut Limits,
 ) -> Result<()> {
@@ -194,8 +195,7 @@ pub(crate) fn decode_text_region_within(
     }
     let contexts = &mut TextContexts::new(symbol_code_length(sbnumsyms), limits.budget)?;
     let mut coding = ArithmeticText { state, contexts };
-    let table = SymbolTable::new(dicts);
-    let symbols = |id| symbol(&table, sbnumsyms, id);
+    let symbols = |id| symbol(table, sbnumsyms, id);
     decode_text(params, &mut coding, image, symbols, limits)
 }
 
@@ -204,7 +204,7 @@ pub(crate) fn decode_huffman_text_region(
     huffman_flags: u16,
     data: &[u8],
     image: &mut Jbig2Image,
-    dicts: &[&SymbolDict],
+    table: &SymbolTable,
     sbnumsyms: u32,
     limits: &mut Limits,
 ) -> Result<()> {
@@ -217,8 +217,7 @@ pub(crate) fn decode_huffman_text_region(
         symbol_ids: PrefixCodes::assign_with_budget(code_lengths.iter().copied(), limits.budget)?,
         gr: Vec::new(),
     };
-    let table = SymbolTable::new(dicts);
-    let symbols = |id| symbol(&table, sbnumsyms, id);
+    let symbols = |id| symbol(table, sbnumsyms, id);
     decode_text(params, &mut coding, image, symbols, limits)
 }
 

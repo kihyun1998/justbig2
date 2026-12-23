@@ -15,7 +15,7 @@ use crate::mmr;
 use crate::page::{Page, UNKNOWN_HEIGHT};
 use crate::segment::{RegionSegmentInfo, SegmentHeader, SegmentType, UNKNOWN_DATA_LENGTH};
 use crate::store::{Pages, Segments, Unread};
-use crate::symbol_dict::{self, SymbolDict};
+use crate::symbol_dict::{self, SymbolDict, SymbolTable};
 use crate::text::{self, TextRegionParams};
 use crate::work::{Allowance, Limits};
 
@@ -164,7 +164,7 @@ impl Decoder {
 
     /// Get the next completed page, if any.
     pub fn page_out(&mut self) -> Option<Jbig2Image> {
-        self.pages.hand_out()?.image.clone()
+        self.pages.hand_out()
     }
 
     /// Load global segment data (e.g., from a PDF JBIG2Globals stream).
@@ -275,7 +275,9 @@ impl Decoder {
     }
 
     fn read_segment_header(&mut self) -> Result<bool> {
-        let Some((header, used)) = SegmentHeader::parse(self.buf.unread())? else {
+        let Some((header, used)) =
+            SegmentHeader::parse_with_budget(self.buf.unread(), &mut self.budget)?
+        else {
             return Ok(false);
         };
         self.buf.skip(used);
@@ -286,7 +288,7 @@ impl Decoder {
             symbol_dict: None,
             pattern_dict: None,
         };
-        self.segments.push(segment, used);
+        self.segments.push(segment, used, &mut self.budget)?;
         if self.state == DecoderState::SequentialHeader {
             self.state = DecoderState::SequentialBody;
         } else if end_of_file {
@@ -440,8 +442,7 @@ impl Decoder {
         }
         let mut page = Page::new();
         page.parse_info_with_budget(number, &self.segments[seg_idx].data, &mut self.budget)?;
-        self.pages.begin(page);
-        Ok(())
+        self.pages.begin(page, &mut self.budget)
     }
 
     fn open_page(&self, number: u32) -> Result<usize> {
@@ -607,7 +608,7 @@ impl Decoder {
         let mut image = Jbig2Image::try_new(rsi.width, height, &mut self.budget)?;
 
         if params.mmr {
-            let decoded = mmr::decode_mmr_bitmap(region_data, &mut image)?;
+            let decoded = mmr::decode_mmr_bitmap(region_data, &mut image, &mut self.budget)?;
             if unknown_length && !decoded.ended_by_eofb {
                 return Err(Jbig2Error::InvalidData(
                     "MMR generic region of unknown data length without an EOFB".into(),
@@ -630,11 +631,12 @@ impl Decoder {
     fn decode_symbol_dictionary(&mut self, seg_idx: usize) -> Result<()> {
         let allowance = self.allowance(seg_idx);
         let segment = &self.segments[seg_idx];
-        let input = referred_symbol_dicts(
+        let input = referred_symbols(
             &self.segments,
             &self.global_segments,
             &segment.header.referred_to_segments,
-        );
+            &mut self.budget,
+        )?;
         let limits = &mut Limits {
             budget: &mut self.budget,
             allowance,
@@ -700,12 +702,17 @@ impl Decoder {
 
         // Collect referred-to symbol dictionaries (local + global)
         let referred = &self.segments[seg_idx].header.referred_to_segments;
-        let dict_refs = referred_symbol_dicts(&self.segments, &self.global_segments, referred);
+        let symbols = referred_symbols(
+            &self.segments,
+            &self.global_segments,
+            referred,
+            &mut self.budget,
+        )?;
 
         let (params, huffman_flags, offset) = TextRegionParams::parse_with_flags(&data[17..])
             .ok_or_else(|| Jbig2Error::InvalidData("text region segment too short".into()))?;
         let region_data = &data[17 + offset..];
-        let sbnumsyms = symbol_dict::total_symbols(&dict_refs)?;
+        let sbnumsyms = symbols.total()?;
 
         let limits = &mut Limits {
             budget: &mut self.budget,
@@ -719,14 +726,14 @@ impl Decoder {
                 huffman_flags,
                 region_data,
                 &mut image,
-                &dict_refs,
+                &symbols,
                 sbnumsyms,
                 limits,
             )?;
         } else {
             let mut state = ArithState::new(region_data)?;
             text::decode_text_region_within(
-                &params, &mut state, &mut image, &dict_refs, sbnumsyms, limits,
+                &params, &mut state, &mut image, &symbols, sbnumsyms, limits,
             )?;
         }
 
@@ -738,16 +745,19 @@ const END_SEQUENCE_BYTES: usize = 2;
 const ROW_COUNT_BYTES: usize = 4;
 const END_BYTES: usize = END_SEQUENCE_BYTES + ROW_COUNT_BYTES;
 
-fn referred_symbol_dicts<'a>(
+fn referred_symbols<'a>(
     segments: &'a Segments,
     global_segments: &'a Segments,
     referred: &[u32],
-) -> Vec<&'a SymbolDict> {
+    budget: &mut Budget,
+) -> Result<SymbolTable<'a>> {
+    let mut symbols = SymbolTable::with_room_for(referred.len(), budget)?;
     referred
         .iter()
         .filter_map(|&number| referred_segment(segments, global_segments, number))
         .filter_map(|s| s.symbol_dict.as_ref())
-        .collect()
+        .for_each(|dict| symbols.push(dict));
+    Ok(symbols)
 }
 
 fn referred_segment<'a>(

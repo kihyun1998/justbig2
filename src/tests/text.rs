@@ -7,7 +7,7 @@ use crate::error::{Jbig2Error, Result};
 use crate::huffman::HuffmanState;
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::refinement::RefinementRegionParams;
-use crate::symbol_dict::SymbolDict;
+use crate::symbol_dict::{SymbolDict, SymbolTable};
 use crate::text::{
     decode_text_region, decode_text_region_within, symbol_id_code_lengths, RefCorner,
     TextRegionParams,
@@ -15,7 +15,10 @@ use crate::text::{
 
 use super::api::page_rows;
 use super::arith::{MqEncoder, TEST_STREAM};
-use super::budget::{embedded, end_of_page, is_invalid_data, page_info, region_info, segment};
+use super::budget::{
+    embedded, end_of_page, is_invalid_data, lists_and_the_page_given, page_info,
+    references_to_dictionaries, region_info, segment,
+};
 use super::mmr::pack;
 use super::symbol_dict::{segment_data, template_0, with_budget, TEMPLATE_0_AT};
 use crate::{decode_embedded, decode_embedded_with_limit};
@@ -462,7 +465,7 @@ fn the_iaid_context_and_each_refined_bitmap_are_charged() {
         &params,
         &mut state,
         &mut region,
-        &[&dict],
+        &SymbolTable::new(&[&dict]),
         2,
         &mut with_budget(&mut budget),
     )
@@ -951,7 +954,9 @@ fn the_symbol_id_table_and_refined_bitmaps_of_a_huffman_region_are_charged() {
     let code_lengths = 2;
     let codes = 2 * core::mem::size_of::<usize>();
     let refined_3_and_5_rows = 3 + 5;
-    let exact = slots
+    let exact = lists_and_the_page_given(4)
+        + references_to_dictionaries(1)
+        + slots
         + (a_2_rows + b_4_rows)
         + page
         + region_bitmap

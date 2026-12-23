@@ -3,6 +3,7 @@
 
 use alloc::vec::Vec;
 
+use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
 use crate::image::Jbig2Image;
 
@@ -364,10 +365,12 @@ fn run_length(bits: &mut MmrBits, tree: &CodeTree) -> Result<Option<i64>> {
     }
 }
 
-fn change_at(changes: &mut Vec<u32>, x: i64, width: i64) {
+fn change_at(changes: &mut Vec<u32>, x: i64, width: i64, budget: &mut Budget) -> Result<()> {
     if x < width {
+        budget.make_room(changes)?;
         changes.push(x as u32);
     }
+    Ok(())
 }
 
 fn invalid(what: &str) -> Jbig2Error {
@@ -379,6 +382,7 @@ fn decode_line(
     reference: &[u32],
     coding: &mut Vec<u32>,
     width: u32,
+    budget: &mut Budget,
 ) -> Result<Line> {
     coding.clear();
     let width = i64::from(width);
@@ -414,7 +418,7 @@ fn decode_line(
                 if a1 > width {
                     return Err(invalid("vertical mode a1 outside the line"));
                 }
-                change_at(coding, a1, width);
+                change_at(coding, a1, width, budget)?;
                 a0 = a1;
                 a0_black = !a0_black;
             }
@@ -438,8 +442,8 @@ fn decode_line(
                 if a2 > width {
                     return Err(invalid("horizontal mode run outside the line"));
                 }
-                change_at(coding, a1, width);
-                change_at(coding, a2, width);
+                change_at(coding, a1, width, budget)?;
+                change_at(coding, a2, width, budget)?;
                 a0 = a2;
             }
             Mode::Extension => {
@@ -478,7 +482,7 @@ fn write_row(row: &mut [u8], changes: &[u32], width: u32) {
 
 /// Decode a generic region using MMR compression.
 pub fn decode_generic_mmr(data: &[u8], image: &mut Jbig2Image) -> Result<usize> {
-    decode_mmr_bitmap(data, image).map(|decoded| decoded.consumed_bytes)
+    decode_mmr_bitmap(data, image, &mut Budget::unlimited()).map(|decoded| decoded.consumed_bytes)
 }
 
 pub(crate) struct MmrDecoded {
@@ -486,7 +490,11 @@ pub(crate) struct MmrDecoded {
     pub(crate) ended_by_eofb: bool,
 }
 
-pub(crate) fn decode_mmr_bitmap(data: &[u8], image: &mut Jbig2Image) -> Result<MmrDecoded> {
+pub(crate) fn decode_mmr_bitmap(
+    data: &[u8],
+    image: &mut Jbig2Image,
+    budget: &mut Budget,
+) -> Result<MmrDecoded> {
     let mut bits = MmrBits::new(data);
     let (width, height) = (image.width, image.height);
     let mut rows = image.data.chunks_mut((image.stride as usize).max(1));
@@ -507,7 +515,7 @@ pub(crate) fn decode_mmr_bitmap(data: &[u8], image: &mut Jbig2Image) -> Result<M
             }
             Eofb::Absent => {}
         }
-        if let Line::DataEnded = decode_line(&mut bits, &reference, &mut coding, width)? {
+        if let Line::DataEnded = decode_line(&mut bits, &reference, &mut coding, width, budget)? {
             break;
         }
         if let Some(row) = rows.next() {

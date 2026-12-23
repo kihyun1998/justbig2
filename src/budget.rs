@@ -1,6 +1,11 @@
 //! Allocation budget for one decoder.
 
+use alloc::vec::Vec;
+
 use crate::error::{Jbig2Error, Result};
+
+const FIRST_ROOM: usize = 4;
+const LIST_OVERFLOW: &str = "list size overflows";
 
 /// The bytes that may still be allocated. A decoder holds one for its whole
 /// life and charges what [`decode_with_limit`](crate::decode_with_limit)
@@ -40,12 +45,31 @@ impl Budget {
     }
 
     pub(crate) fn charge_slots<T>(&mut self, n: u32, overflow: &'static str) -> Result<()> {
-        let bytes = usize::try_from(n)
-            .ok()
-            .and_then(|n| n.checked_mul(core::mem::size_of::<T>()))
+        let n = usize::try_from(n).map_err(|_| Jbig2Error::InvalidData(overflow.into()))?;
+        self.charge_items::<T>(n, overflow)
+    }
+
+    pub(crate) fn charge_items<T>(&mut self, n: usize, overflow: &'static str) -> Result<()> {
+        let bytes = n
+            .checked_mul(core::mem::size_of::<T>())
             .filter(|&bytes| bytes <= isize::MAX as usize)
             .ok_or_else(|| Jbig2Error::InvalidData(overflow.into()))?;
         self.charge(bytes)
+    }
+
+    pub(crate) fn list_of<T>(&mut self, n: usize) -> Result<Vec<T>> {
+        self.charge_items::<T>(n, LIST_OVERFLOW)?;
+        Ok(Vec::with_capacity(n))
+    }
+
+    pub(crate) fn make_room<T>(&mut self, list: &mut Vec<T>) -> Result<()> {
+        if list.len() < list.capacity() {
+            return Ok(());
+        }
+        let room = list.capacity().saturating_mul(2).max(FIRST_ROOM);
+        self.charge_items::<T>(room, LIST_OVERFLOW)?;
+        list.reserve_exact(room - list.len());
+        Ok(())
     }
 
     #[cfg(test)]

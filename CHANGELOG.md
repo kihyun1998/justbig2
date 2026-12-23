@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - A symbol dictionary with more export runs than the smaller of its number of symbols and 2 × SDNUMEXSYMS, plus one, is an `InvalidData` error; the limit was its number of symbols plus one. No choice of SDNUMEXSYMS symbols needs more runs, but a dictionary that codes extra runs of length 0, which ITU-T T.88 6.5.10 allows, can be refused where it was decoded
 - `Jbig2Image::compose()` combines bytes instead of single pixels, with the same result
+- The allocation limit also counts the lists the decoder builds from the input: its segments and pages and what finds them by number, the segment numbers each segment refers to, the symbol dictionaries a segment refers to, the changing elements of MMR-coded rows, and the `Vec<Page>` the `decode*` functions return. They took up to about 37 bytes for each byte of input outside the limit. A decode is charged more than before, so one that only just fitted its limit can fail with `LimitExceeded`: a 1728 × 2339 fax page is charged 0.1 to 0.5 % more. The README lists what the limit still does not count
+- `Decoder::page_out()` and `Decoder::page()` hand out the page's bitmap instead of a copy of it, so a page is no longer held twice, nor kept by the decoder once it is taken
+- `Decoder::set_global_segments()` keeps the `Vec` it is given instead of building another
 
 ### Fixed
 - Short streams that kept the decoder running for seconds or minutes without allocating much: a bitmap of width 0 or a halftone grid of no columns with a large height, many small segments in one write, many open pages, and many references to segments or dictionaries. The measured times are in `docs/map/bounded-work.md`

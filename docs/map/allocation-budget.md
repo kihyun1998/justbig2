@@ -1,7 +1,8 @@
 # Allocation budget
 
 How the decoder sizes and counts what it allocates from sizes the stream
-declares (`src/budget.rs`, `src/image.rs`, issues #1 and #2). What bounds the
+declares, and from the input itself (`src/budget.rs`, `src/image.rs`,
+`src/store.rs`, issues #1, #2 and #27). What bounds the
 time a decode takes is in `bounded-work.md`.
 
 ## Sizes
@@ -62,24 +63,99 @@ time a decode takes is in `bounded-work.md`.
   collective bitmap, pattern slots and pattern bitmaps, and each halftone
   region's bitmap, HSKIP, two gray-scale bitplanes (the one being decoded
   and the one above it) and its gray-scale values (4 bytes each,
-  `halftone-region-decoding.md`). Not counted: the `page_out` clone of a finished
-  page, the allocations #1 left out (the referred-to list, segment data),
-  the MMR decoder's lists of changing elements, which #14 left out
-  (`mmr-decoding.md`), what finds a segment, page or symbol without a walk
-  (`bounded-work.md`: for each segment a map entry and its header's length,
-  for each page entries in a map and a set, for each referred-to dictionary
-  a pair), whose size follows the input's, and the context tables whose size
-  the stream does not set: the GB contexts (at most 65,536 bytes, template 0; one set per
-  pattern dictionary and per halftone region's bitplanes), the GR
-  contexts (at most 8,192 bytes) and the integer decoders' contexts (512
-  bytes each), allocated once per region or dictionary
-  (`symbol-dictionary-decoding.md`, `text-region-decoding.md`).
-- The README, the `decode_with_limit` doc comment and the 0.3.0 CHANGELOG
-  entry list these counted items; the README and the CHANGELOG add the
-  globals stream, which only the functions that take globals read. The
-  `Budget` and `Decoder::new_with_limit` doc comments point at
-  `decode_with_limit` instead of listing them. A change to the list changes
-  those three and this note.
+  `halftone-region-decoding.md`), and the lists of *Lists built from the
+  input*. What is left out is in *What stays uncounted*.
+- The README and the `decode_with_limit` doc comment list the counted items
+  and the uncounted ones; the README adds the globals stream, which only the
+  functions that take globals read. The `Budget` and
+  `Decoder::new_with_limit` doc comments point at `decode_with_limit` instead
+  of listing them. A change to the list changes those two and this note.
+
+## Lists built from the input
+
+The maintainer's decision (#27, 2026-12-22), after justjp2#17: a list whose
+length the input bounds is still counted, since it can take many bytes for each
+byte of input.
+
+- Counted: the segments, their header lengths and their index; the pages, their
+  index and the heap of complete ones (`bounded-work.md`); each segment's
+  referred-to numbers; the `SymbolTable` of the dictionaries a segment refers
+  to, with room for one entry per number; the MMR decoder's two lists
+  (`mmr-decoding.md`); and the `Vec<Page>` the `decode*` functions return,
+  which #27 found on the way.
+- A list whose length is known is charged and allocated at that length
+  (`Budget::list_of`). One that grows doubles its room, from 4 items, and
+  is charged the whole new room each time (`Budget::make_room`), because the
+  old and the new buffer exist together while a reallocation moves it, and the
+  count is cumulative. The rooms 4, 8, 16, … add up to less than twice the last
+  one, and the last is at most twice the length, or 4, so the charge stays
+  below 4 times what the list holds, or is the first room.
+- The heap's room follows the page list's and is charged when a page begins,
+  not when it completes, so `Decoder::finish` does not fail for it.
+- `page_out` hands out the bitmap instead of a copy: it returns an `Option`
+  and could not report a charge that fails.
+- `tests/allocation_limit.rs` finds the smallest limit a stream decodes under,
+  which is what is charged, and compares it with what a counting allocator
+  sees. Each list left uncharged, one at a time in a copy, turned a test red
+  (2026-12-23).
+
+Measured with a counting allocator (2026-12-23, release build, 64-bit Windows;
+before is 526f8a9), by writing to a `Decoder` and taking its pages. The
+`decode*` functions are also charged for the `Vec<Page>` they return: 2,621,480
+bytes more for the 65,537 pages. Outside is the peak less what is charged, for
+each byte of input; it is below zero where a list that grew was charged more
+than once:
+
+| Stream | Input bytes | Outside before | Outside after | Charged after |
+|---|---|---|---|---|
+| 65,537 empty segments | 720,907 | 36.8 | −18.6 | 39,845,280 |
+| 65,537 pages of 1 × 1 | 2,162,721 | 20.0 | −14.7 | 75,561,857 |
+| text region, 65,537 references to one dictionary | 73,830 | 33.0 | 1.0 | 1,311,909 |
+| 65,537 references alone | 73,774 | 4.6 | 1.0 | 263,308 |
+| MMR region of 65,538 × 2, a change at every pixel | 57,405 | 24.9 | −11.7 | 2,114,659 |
+| one segment of 1,049,576 bytes, writes of 4,096 | 1,049,587 | 3.0 | 3.0 | 608 |
+
+- A page of 16384 × 16384 from 30 bytes: 33,554,432 bytes charged and a peak of
+  67,110,337 before, 33,555,584 and 33,555,633 after.
+- Ordinary pages: `F01_200_TT9` is charged 1,015,664 bytes instead of 1,010,448
+  (0.5 % more), `F01_200_TT10` 1,011,600 (0.1 %) and Annex H.1's three small
+  pages 15,349 instead of 4,853. Every `.jb2` file of the T.88 conformance data
+  gave the same pixels or the same error as before.
+
+## What stays uncounted
+
+- **The input.** `Unread` holds the bytes written and not yet read, in a buffer
+  that doubles, and each segment keeps one exact copy of its data. Together they
+  take at most about 3 bytes for each byte of input: the buffer's old and new
+  room while it moves, or its room and the copy. Charging the buffer would make
+  the size of each `write` decide whether a stream decodes: a segment of 1 MiB
+  was charged 1,050,273 bytes in one write and 4,190,864 in writes of 4,096
+  (measured in #27's review). Held by
+  `the_input_is_held_in_at_most_three_bytes_for_each_of_its_bytes` and
+  `the_size_of_each_write_does_not_change_what_is_charged`.
+- **A growing page of unknown height** (*Striped growth*).
+- **The arithmetic decoder's contexts**, whose size the stream does not set and
+  which are freed after each region or dictionary: the GB contexts (at most
+  65,536 bytes, template 0; one set per pattern dictionary and per halftone
+  region's bitplanes), the GR contexts (at most 8,192 bytes) and the integer
+  decoders' contexts (512 bytes each)
+  (`symbol-dictionary-decoding.md`, `text-region-decoding.md`). The standard
+  Huffman tables are of fixed size too (`huffman-decoding.md`).
+- **Segments given to `set_global_segments`** (#2). The `Vec` is kept as it is
+  given; its index and header lengths take 32 bytes a segment on a 64-bit
+  target, where rebuilding the list took 538 (4,097 segments, 2,203,920 bytes
+  allocated).
+
+So under a limit of L bytes, n bytes of input hold at most about 3 L + 3 n
+bytes at once: L charged, up to 2 L more while a page of unknown height moves,
+and the input.
+
+justjp2's rule (justjp2#17) also counts every copy of input bytes that grows,
+at its whole new size. justbig2 does not take that part. Its buffer is filled
+by the caller's writes, so that count would depend on how the caller splits
+the input; and counting the page's whole room was measured and rejected in #2
+(*Striped growth*), and took a page of 1728 × 2339 in stripes of 128 rows from
+1,010,467 to 2,265,808 bytes in #27's review.
 
 ## IAID context
 
@@ -111,8 +187,18 @@ current rows, and once more at its end of page, or at `Decoder::finish`, to
 one past its last end row (`page-composition.md`).
 `Jbig2Image::try_resize` charges the bytes the growth adds (`new_len - len`)
 and leaves the reservation to `Vec::resize`, whose amortized growth keeps the
-copies linear in the page size. The limit therefore counts bitmap bytes, and
-the page's `Vec` capacity can reach about twice what was charged.
+copies linear in the page size. The limit therefore counts bitmap bytes. The
+page's `Vec` capacity can reach about twice what was charged, and at the moment
+it moves, the old and the new buffer together about three times: a page of 4,097
+rows of 8,192 bytes, whose last row a second region added, was charged
+33,563,778 bytes and reached 100,664,647 (2026-12-23). Held by
+`a_page_of_unknown_height_holds_at_most_three_times_its_bitmap_while_it_grows`.
+
+A page is handed out without the room it did not fill: `page_out` no longer
+copies the bitmap to its exact size, so without `shrink_to_fit` a caller kept
+884,736 bytes for a page of 505,224 (1728 × 2339 in stripes of 128 rows, #27's
+review). Shrinking did not raise the peak of the three pages measured. Held by
+`a_grown_page_is_handed_out_without_its_room_to_grow`.
 
 Charging a doubled capacity instead makes a decode that fits the limit fail
 once a later region needs the bytes the doubling took (measured: exact need

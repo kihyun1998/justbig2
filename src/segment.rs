@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 
+use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
 
 /// Segment type codes (lower 6 bits of flags).
@@ -91,6 +92,13 @@ impl SegmentHeader {
     /// Parse a segment header from data. Returns header and bytes consumed.
     /// Returns None if not enough data yet.
     pub fn parse(data: &[u8]) -> Result<Option<(Self, usize)>> {
+        Self::parse_with_budget(data, &mut Budget::unlimited())
+    }
+
+    pub(crate) fn parse_with_budget(
+        data: &[u8],
+        budget: &mut Budget,
+    ) -> Result<Option<(Self, usize)>> {
         // Minimum header size: 4 (number) + 1 (flags) + 1 (rtscarf) + 1 (page) + 4 (length) = 11
         if data.len() < 11 {
             return Ok(None);
@@ -142,7 +150,7 @@ impl SegmentHeader {
         }
 
         // Parse referred-to segments
-        let mut referred_to_segments = Vec::with_capacity(referred_to_count as usize);
+        let mut referred_to_segments = budget.list_of(referred_to_count as usize)?;
         for _ in 0..referred_to_count {
             let seg_num = match ref_seg_size {
                 1 => data[offset] as u32,

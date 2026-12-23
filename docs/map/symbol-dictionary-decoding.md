@@ -18,7 +18,7 @@ aggregate symbols is in `text-region-decoding.md`.
   B.4 or B.5, DW from B.2 or B.3, BMSIZE and the export run lengths from
   B.1. Each height class has one collective bitmap (6.5.9): BMSIZE 0 is the
   uncompressed bitmap, rows padded to a byte; any other BMSIZE is that many
-  bytes of MMR data, decoded with `mmr::decode_generic_mmr`. Each symbol's
+  bytes of MMR data, decoded with `mmr::decode_mmr_bitmap`. Each symbol's
   bitmap is made as its width is read, and filled from the collective bitmap
   cut at the widths in order, so no list of widths is kept beside them.
 - 7.4.2.2 steps 4 and 5: every arithmetic context starts at zero once per
@@ -106,6 +106,8 @@ no end (#19), the third over drawing the input does not bound (#24).
   of each exported input symbol, the bitmap of each refined instance inside
   an aggregate, and the IAID context of a refinement/aggregate-coded
   dictionary (`allocation-budget.md`).
+- The table of the dictionaries it refers to and the MMR decoder's lists, as
+  *Lists built from the input* in `allocation-budget.md` says.
 - `every_bitmap_and_slot_of_a_dictionary_is_charged` checks the total for
   Annex H.1's segments 0, 2 and 17 against a count made by hand.
 

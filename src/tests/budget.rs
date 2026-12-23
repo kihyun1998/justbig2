@@ -11,7 +11,7 @@ use crate::tests::segment::make_segment_header;
 use crate::tests::symbol_dict::{segment_data, template_0, Coder, TEMPLATE_0_AT};
 use crate::{
     decode, decode_embedded, decode_embedded_with_globals, decode_embedded_with_globals_and_limit,
-    decode_embedded_with_limit, decode_with_limit,
+    decode_embedded_with_limit, decode_with_limit, Page,
 };
 
 const MIB: usize = 1 << 20;
@@ -138,6 +138,33 @@ fn slot_bytes(n: usize) -> usize {
     n * size_of::<Option<Jbig2Image>>()
 }
 
+pub(super) fn lists_of(segments: u8, pages: u8) -> usize {
+    let no_pixels = &page_info(0, 0, 0)[11..];
+    let profile = 52;
+    let mut decoder = Decoder::new_embedded_with_limit(MIB);
+    for number in 0..segments {
+        let (seg_type, page, data) = if number < pages {
+            (48, number + 1, no_pixels)
+        } else {
+            (profile, 1, &[][..])
+        };
+        let mut segment =
+            make_segment_header(number.into(), seg_type, &[], page, data.len() as u32);
+        segment.extend_from_slice(data);
+        decoder.write(&segment).unwrap();
+    }
+    decoder.finish().unwrap();
+    MIB - decoder.budget.remaining().unwrap()
+}
+
+pub(super) fn lists_and_the_page_given(segments: u8) -> usize {
+    lists_of(segments, 1) + size_of::<Page>()
+}
+
+pub(super) fn references_to_dictionaries(n: usize) -> usize {
+    n * (size_of::<u32>() + size_of::<(u64, &SymbolDict)>())
+}
+
 #[test]
 fn widest_image_stride_does_not_overflow() {
     let img = Jbig2Image::try_new(u32::MAX, 0, &mut Budget::unlimited()).unwrap();
@@ -248,6 +275,26 @@ fn symbol_dict_charges_its_slots() {
 }
 
 #[test]
+fn a_full_list_charges_its_whole_new_room_and_one_with_room_nothing() {
+    let mut budget = Budget::new(1000);
+    let mut list: Vec<u32> = Vec::new();
+    let left: Vec<_> = (0..9)
+        .map(|item| {
+            budget.make_room(&mut list).unwrap();
+            list.push(item);
+            budget.remaining().unwrap()
+        })
+        .collect();
+    assert_eq!(left, [984, 984, 984, 984, 952, 952, 952, 952, 888]);
+    assert_eq!(list.capacity(), 16);
+
+    let mut short = Budget::new(15);
+    let mut list: Vec<u32> = Vec::new();
+    assert_eq!(short.make_room(&mut list), Err(Jbig2Error::LimitExceeded));
+    assert_eq!((list.capacity(), short.remaining()), (0, Some(15)));
+}
+
+#[test]
 fn huge_pattern_exceeds_the_limit() {
     let collective = Jbig2Image::new(8, 8);
     let result =
@@ -349,7 +396,7 @@ fn striped_page_growth_counts_against_the_limit() {
     let region_bytes = 1;
     let iaid_bytes = 1;
     let growth_bytes = 5;
-    let exact = region_bytes + iaid_bytes + growth_bytes;
+    let exact = lists_and_the_page_given(4) + region_bytes + iaid_bytes + growth_bytes;
     let pages = decode_embedded_with_limit(&stream, exact).unwrap();
     assert_eq!(pages[0].height, 5);
     assert_eq!(
@@ -375,7 +422,8 @@ fn globals_and_stream_share_one_limit() {
     let globals = embedded(&[symbol_dictionary(0, 1000)]);
     let stream = embedded(&[page_info(64, 64, 0), end_of_page(2)]);
     let page_bytes = 8 * 64;
-    let both = dictionary_bytes(1000) + page_bytes;
+    let globals_bytes = lists_of(1, 0) + dictionary_bytes(1000);
+    let both = globals_bytes + lists_and_the_page_given(2) + page_bytes;
 
     assert!(decode_embedded_with_globals_and_limit(&stream, &globals, both).is_ok());
     assert_eq!(
@@ -383,7 +431,7 @@ fn globals_and_stream_share_one_limit() {
         Some(Jbig2Error::LimitExceeded)
     );
     assert_eq!(
-        decode_embedded_with_globals_and_limit(&stream, &globals, dictionary_bytes(1000) - 1).err(),
+        decode_embedded_with_globals_and_limit(&stream, &globals, globals_bytes - 1).err(),
         Some(Jbig2Error::LimitExceeded)
     );
 }
@@ -451,7 +499,7 @@ fn striped_growth_leaves_the_rest_of_the_limit_to_later_regions() {
     let growth_bytes = 5;
     let region_bytes = 1 + 3;
     let iaid_bytes = 1 + 1;
-    let exact = growth_bytes + region_bytes + iaid_bytes;
+    let exact = lists_and_the_page_given(5) + growth_bytes + region_bytes + iaid_bytes;
     assert!(decode_embedded_with_limit(&stream, exact).is_ok());
     assert_eq!(
         decode_embedded_with_limit(&stream, exact - 1).err(),
@@ -522,7 +570,12 @@ fn iaid_context_of_a_text_region_counts_against_the_limit() {
     let page_bytes = 2 * 16;
     let region_bytes = 2 * 16;
     let iaid_bytes = 1024;
-    let exact = dictionary_bytes(16) + page_bytes + region_bytes + iaid_bytes;
+    let exact = lists_and_the_page_given(4)
+        + references_to_dictionaries(64)
+        + dictionary_bytes(16)
+        + page_bytes
+        + region_bytes
+        + iaid_bytes;
     assert!(decode_embedded_with_limit(&stream, exact).is_ok());
     assert_eq!(
         decode_embedded_with_limit(&stream, exact - 1).err(),
@@ -552,10 +605,11 @@ fn streaming_decoder_with_a_limit_rejects_a_huge_page() {
 #[test]
 fn parsing_globals_with_a_limit_rejects_a_dictionary_over_it() {
     let globals = embedded(&[symbol_dictionary(0, 1000)]);
-    let cached = Decoder::parse_globals_with_limit(&globals, dictionary_bytes(1000)).unwrap();
+    let exact = lists_of(1, 0) + dictionary_bytes(1000);
+    let cached = Decoder::parse_globals_with_limit(&globals, exact).unwrap();
     assert_eq!(cached.len(), 1);
     assert_eq!(
-        Decoder::parse_globals_with_limit(&globals, dictionary_bytes(1000) - 1).err(),
+        Decoder::parse_globals_with_limit(&globals, exact - 1).err(),
         Some(Jbig2Error::LimitExceeded)
     );
 }

@@ -1,5 +1,8 @@
 use super::arith::MqEncoder;
-use super::budget::{embedded, end_of_page, is_invalid_data, page_info, region_info, segment};
+use super::budget::{
+    embedded, end_of_page, is_invalid_data, lists_and_the_page_given, page_info, region_info,
+    segment,
+};
 use super::generic::{encode_skipping, rows, Rng};
 use super::mmr::annex_h_segment_data;
 use super::refinement::image;
@@ -762,7 +765,16 @@ fn a_halftone_page_charges_each_bitmap_and_the_gray_scale_values() {
     let hskip = 4;
     let gray_values = 16 * core::mem::size_of::<u32>();
     let bitplanes = 2 * 4;
-    let need = page + collective + patterns + region + hskip + gray_values + bitplanes;
+    let reference = core::mem::size_of::<u32>();
+    let need = lists_and_the_page_given(4)
+        + reference
+        + page
+        + collective
+        + patterns
+        + region
+        + hskip
+        + gray_values
+        + bitplanes;
 
     assert!(decode_embedded_with_limit(&skipping_stream(), need).is_ok());
     assert_eq!(

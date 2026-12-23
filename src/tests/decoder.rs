@@ -7,8 +7,8 @@ use crate::decoder::{Decoder, DecoderState};
 use crate::error::Jbig2Error;
 use crate::header::MAGIC;
 use crate::tests::budget::{
-    embedded, end_of_page, end_of_stripe, generic_region, is_invalid_data, page_info, region_info,
-    segment, UNKNOWN_HEIGHT,
+    embedded, end_of_page, end_of_stripe, generic_region, is_invalid_data,
+    lists_and_the_page_given, lists_of, page_info, region_info, segment, UNKNOWN_HEIGHT,
 };
 use crate::tests::mmr::{annex_h_segment_data, annex_h_segments, pack, ANNEX_H, EOFB};
 use crate::tests::page::{page_pixels, STRIPES_OF_4};
@@ -432,7 +432,7 @@ fn combination_operator_is_checked_before_the_region_is_decoded() {
     let page_bytes = 2 * 16;
     let stream = embedded(&[page_info(16, 16, 0), region, end_of_page(2)]);
     assert_eq!(
-        crate::decode_embedded_with_limit(&stream, page_bytes).map(|_| ()),
+        crate::decode_embedded_with_limit(&stream, lists_of(2, 1) + page_bytes).map(|_| ()),
         Err(Jbig2Error::InvalidData(
             "external combination operator above 4".into()
         ))
@@ -764,17 +764,14 @@ fn input_that_ends_inside_a_segment_with_no_page_open_keeps_the_pages_before_it(
 #[test]
 fn an_unknown_height_page_open_where_the_input_ends_takes_its_height_from_its_end_row() {
     let page = || page_info(0x1_0000, UNKNOWN_HEIGHT, STRIPES_OF_4);
-    let bytes_of_four_rows = 4 * 0x1_0000 / 8;
+    let exact = lists_and_the_page_given(2) + 4 * 0x1_0000 / 8;
     let ended_at_row_3 = embedded(&[page(), end_of_stripe(1, 3)]);
     let height = |limit| {
         decode_embedded_with_limit(&ended_at_row_3, limit)
             .map(|pages| pages.iter().map(|page| page.height).collect::<Vec<_>>())
     };
-    assert_eq!(height(bytes_of_four_rows), Ok(vec![4]));
-    assert_eq!(
-        height(bytes_of_four_rows - 1),
-        Err(Jbig2Error::LimitExceeded)
-    );
+    assert_eq!(height(exact), Ok(vec![4]));
+    assert_eq!(height(exact - 1), Err(Jbig2Error::LimitExceeded));
 
     assert!(is_invalid_data(&[page()]));
     let right_of_the_page = 0x1_0000;

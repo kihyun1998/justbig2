@@ -86,7 +86,26 @@ refinement/aggregate-coded dictionary, the symbol ID table of each
 Huffman-coded text region, each pattern dictionary's collective
 bitmap, pattern slots and patterns, each halftone region's bitmap, skip mask,
 gray-scale bitplanes and gray-scale values and, with globals, the globals
-stream too.
+stream too. It also counts the lists the decoder builds from the input: its
+segments and pages and what finds them by number, the segment numbers each
+segment refers to, the symbol dictionaries a segment refers to, the changing
+elements of the MMR-coded rows and the `Vec<Page>` a one-shot function returns.
+A list that grows is counted again at its whole new size, so the count can be
+more than is held at once.
+
+The limit does not count:
+
+- the input itself: the bytes not yet decoded and one copy of each segment's
+  data, together at most about 3 bytes for each byte of input;
+- the growth of a page of unknown height beyond its bitmap: while its buffer
+  moves, the old and the new one together take up to 3 times the bitmap, of
+  which the limit counts one;
+- the arithmetic decoder's contexts, less than 70 KiB at a time;
+- segments set with `set_global_segments()` and the index made for them.
+
+So with a limit of L bytes and n bytes of input, a decode holds at most about
+3 × L + 3 × n bytes at once, and about L + 3 × n where no page has an unknown
+height.
 
 ```rust
 const LIMIT: usize = 256 * 1024 * 1024;

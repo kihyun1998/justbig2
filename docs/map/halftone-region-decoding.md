@@ -119,12 +119,16 @@ requires but the decoder does not check is under *Not checked*: the rule of
 ## What the budget counts
 
 The pattern dictionary and halftone region items of `allocation-budget.md`,
-*What the budget counts*.
+*What the budget counts*, and the MMR decoder's lists of its *Lists built from
+the input*, once for each MMR-coded bitmap.
 `a_halftone_page_charges_each_bitmap_and_the_gray_scale_values` decodes a
-page under exactly their sum and fails one byte short;
+page under exactly the sum of those items and of the lists every stream is
+charged for, and fails one byte short;
 `a_halftone_region_allocates_what_it_charges` in
 `tests/allocation_limit.rs` counts the bytes actually allocated for a
-2048-by-2048 grid.
+512-by-512 grid, and `an_mmr_pattern_dictionary_allocates_what_it_charges` and
+`mmr_bitplanes_allocate_what_they_charge` do so for the two places that decode
+MMR data here.
 `a_pattern_dictionary_of_huge_or_many_patterns_exceeds_the_limit` gives #1's
 halftone case through `decode_embedded_with_limit`: a dictionary of
 patterns too large, and one of too many, each `LimitExceeded` under 1 MiB.

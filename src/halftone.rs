@@ -138,7 +138,7 @@ pub(crate) fn decode_pattern_dictionary(data: &[u8], budget: &mut Budget) -> Res
     let mut collective = Jbig2Image::try_new(width, params.hdph, budget)?;
     let coded = &data[header..];
     if params.hdmmr {
-        mmr::decode_generic_mmr(coded, &mut collective)?;
+        mmr::decode_mmr_bitmap(coded, &mut collective, budget)?;
     } else {
         let gbat = at_pixels((-(params.hdpw as i16), 0));
         let mut gb_stats = vec![0 as ArithCx; generic::stats_size(params.hdtemplate)];
@@ -163,15 +163,12 @@ pub(crate) fn decode_gray_scale_image(
     coded: &[u8],
     budget: &mut Budget,
 ) -> Result<Vec<u32>> {
-    let overflow = || Jbig2Error::InvalidData("gray-scale image size overflows".into());
+    let size_overflows = "gray-scale image size overflows";
+    let overflow = || Jbig2Error::InvalidData(size_overflows.into());
     let width = usize::try_from(params.hgw).map_err(|_| overflow())?;
     let height = usize::try_from(params.hgh).map_err(|_| overflow())?;
     let len = width.checked_mul(height).ok_or_else(overflow)?;
-    let bytes = len
-        .checked_mul(core::mem::size_of::<u32>())
-        .filter(|&bytes| bytes <= isize::MAX as usize)
-        .ok_or_else(overflow)?;
-    budget.charge(bytes)?;
+    budget.charge_items::<u32>(len, size_overflows)?;
     let mut gray = vec![0u32; len];
     if bpp == 0 || len == 0 {
         return Ok(gray);
@@ -200,7 +197,7 @@ pub(crate) fn decode_gray_scale_image(
                 gb_stats,
             )?,
             None => {
-                let decoded = mmr::decode_mmr_bitmap(&coded[mmr_at..], &mut plane)?;
+                let decoded = mmr::decode_mmr_bitmap(&coded[mmr_at..], &mut plane, budget)?;
                 if !decoded.ended_by_eofb {
                     return Err(Jbig2Error::InvalidData(
                         "MMR gray-scale bitplane without an EOFB".into(),
