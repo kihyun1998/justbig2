@@ -112,7 +112,9 @@ no end (#19), the third over drawing the input does not bound (#24).
 - The table of the dictionaries it refers to and the MMR decoder's lists, as
   *Lists built from the input* in `allocation-budget.md` says.
 - `every_bitmap_and_slot_of_a_dictionary_is_charged` checks the total for
-  Annex H.1's segments 0, 2 and 17 against a count made by hand.
+  Annex H.1's segments 0, 2 and 17 against a count made by hand, and
+  `mmr_height_classes_after_the_first_charge_only_their_bitmaps_and_slots` holds
+  that the height classes share the MMR decoder's lists.
 
 ## Checked against
 

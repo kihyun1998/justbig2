@@ -608,7 +608,12 @@ impl Decoder {
         let mut image = Jbig2Image::try_new(rsi.width, height, &mut self.budget)?;
 
         if params.mmr {
-            let decoded = mmr::decode_mmr_bitmap(region_data, &mut image, &mut self.budget)?;
+            let decoded = mmr::decode_mmr_bitmap(
+                region_data,
+                &mut image,
+                &mut mmr::ChangingElements::default(),
+                &mut self.budget,
+            )?;
             if unknown_length && !decoded.ended_by_eofb {
                 return Err(Jbig2Error::InvalidData(
                     "MMR generic region of unknown data length without an EOFB".into(),

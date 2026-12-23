@@ -11,7 +11,7 @@ use crate::budget::Budget;
 use crate::error::{Jbig2Error, Result};
 use crate::generic;
 use crate::image::{ComposeOp, Jbig2Image};
-use crate::mmr;
+use crate::mmr::{self, ChangingElements};
 use crate::work::{self, Allowance, Limits};
 
 /// A pattern dictionary — array of pattern tile images.
@@ -138,7 +138,12 @@ pub(crate) fn decode_pattern_dictionary(data: &[u8], budget: &mut Budget) -> Res
     let mut collective = Jbig2Image::try_new(width, params.hdph, budget)?;
     let coded = &data[header..];
     if params.hdmmr {
-        mmr::decode_mmr_bitmap(coded, &mut collective, budget)?;
+        mmr::decode_mmr_bitmap(
+            coded,
+            &mut collective,
+            &mut ChangingElements::default(),
+            budget,
+        )?;
     } else {
         let gbat = at_pixels((-(params.hdpw as i16), 0));
         let mut gb_stats = vec![0 as ArithCx; generic::stats_size(params.hdtemplate)];
@@ -184,6 +189,7 @@ pub(crate) fn decode_gray_scale_image(
         Some((ArithState::new(coded)?, gb_stats))
     };
     let mut mmr_at = 0;
+    let mut mmr_changes = ChangingElements::default();
     let stride = plane.stride as usize;
     for j in (0..bpp).rev() {
         match &mut arithmetic {
@@ -197,7 +203,8 @@ pub(crate) fn decode_gray_scale_image(
                 gb_stats,
             )?,
             None => {
-                let decoded = mmr::decode_mmr_bitmap(&coded[mmr_at..], &mut plane, budget)?;
+                let decoded =
+                    mmr::decode_mmr_bitmap(&coded[mmr_at..], &mut plane, &mut mmr_changes, budget)?;
                 if !decoded.ended_by_eofb {
                     return Err(Jbig2Error::InvalidData(
                         "MMR gray-scale bitplane without an EOFB".into(),

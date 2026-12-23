@@ -482,7 +482,9 @@ fn write_row(row: &mut [u8], changes: &[u32], width: u32) {
 
 /// Decode a generic region using MMR compression.
 pub fn decode_generic_mmr(data: &[u8], image: &mut Jbig2Image) -> Result<usize> {
-    decode_mmr_bitmap(data, image, &mut Budget::unlimited()).map(|decoded| decoded.consumed_bytes)
+    let changes = &mut ChangingElements::default();
+    decode_mmr_bitmap(data, image, changes, &mut Budget::unlimited())
+        .map(|decoded| decoded.consumed_bytes)
 }
 
 pub(crate) struct MmrDecoded {
@@ -490,16 +492,23 @@ pub(crate) struct MmrDecoded {
     pub(crate) ended_by_eofb: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct ChangingElements {
+    reference: Vec<u32>,
+    coding: Vec<u32>,
+}
+
 pub(crate) fn decode_mmr_bitmap(
     data: &[u8],
     image: &mut Jbig2Image,
+    changes: &mut ChangingElements,
     budget: &mut Budget,
 ) -> Result<MmrDecoded> {
     let mut bits = MmrBits::new(data);
     let (width, height) = (image.width, image.height);
     let mut rows = image.data.chunks_mut((image.stride as usize).max(1));
-    let mut reference = Vec::new();
-    let mut coding = Vec::new();
+    let ChangingElements { reference, coding } = changes;
+    reference.clear();
     let mut rows_done = 0;
     let mut ended_by_eofb = false;
     while rows_done < height {
@@ -515,13 +524,13 @@ pub(crate) fn decode_mmr_bitmap(
             }
             Eofb::Absent => {}
         }
-        if let Line::DataEnded = decode_line(&mut bits, &reference, &mut coding, width, budget)? {
+        if let Line::DataEnded = decode_line(&mut bits, reference, coding, width, budget)? {
             break;
         }
         if let Some(row) = rows.next() {
-            write_row(row, &coding, width);
+            write_row(row, coding, width);
         }
-        core::mem::swap(&mut reference, &mut coding);
+        core::mem::swap(reference, coding);
         rows_done += 1;
     }
     if rows_done == height {

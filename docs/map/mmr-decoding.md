@@ -40,6 +40,16 @@ How `src/mmr.rs` reads MMR-coded data. It was written in #14 from ITU-T T.88
   choice to leave them out (#27, `allocation-budget.md`). The public
   `decode_generic_mmr` and `decode_halftone_mmr` take no budget and have no
   limit.
+- The two lists live for one segment (the maintainer's decision, #29): the
+  bitplanes of a halftone region, and the height classes of a Huffman-coded
+  symbol dictionary, use the same two, so a later bitmap is charged only for
+  room the earlier ones did not need. The budget is cumulative, so lists made
+  for each bitmap would be charged again for bytes never held at once. For 8
+  bitplanes of 1024 x 1, a change at every pixel, the lists are charged 16,352
+  bytes, and were charged 65,408 with lists for each plane (2026-12-24). Each
+  bitmap starts with an empty reference line, whatever the list held.
+- With bitmaps of one row, both lists grow over the first two bitmaps, since
+  they change places after each row.
 - Decoding the MMR data of `F01_200_TT9` (16,616 bytes, 1728x2339) takes
   about 1.9 ms in a release build (mean of 20 on 2026-12-07; the whole
   arithmetic-coded `F01_200_TT10` takes about 44 ms there).

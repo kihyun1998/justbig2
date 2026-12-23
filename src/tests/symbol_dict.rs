@@ -156,7 +156,7 @@ use super::budget::{
     embedded, end_of_page, is_invalid_data, page_info, referring_segment, segment,
 };
 use super::generic::{random_image, rows, Rng, FIGURE_H4_A, FIGURE_H4_B};
-use super::mmr::annex_h_segment_data;
+use super::mmr::{annex_h_segment_data, pack};
 use super::refinement::image;
 use super::text::dictionary_of;
 use super::work::{aggregates_stating, text_data, white_symbol, TOP_LEFT};
@@ -900,5 +900,46 @@ fn every_bitmap_and_slot_of_a_dictionary_is_charged() {
             + refined_6x6
             + aggregate_14x6,
         "refinement/aggregate"
+    );
+}
+
+fn huffman_dictionary_of_mmr_classes(classes: usize) -> Vec<u8> {
+    let (table_b4_dh_2, table_b2_dw_10, table_b2_oob) = ("10", "1110111", "111111");
+    let table_b1_below_16 = |value: usize| format!("0{value:04b}");
+    let white_1_black_1 = "001000111010";
+    let vertical_0 = "1";
+    let mut coded = Vec::new();
+    for class in 1..=classes {
+        let rows_after_the_first = 2 * class - 1;
+        let bitmap = pack(&[
+            &white_1_black_1.repeat(5),
+            &vertical_0.repeat(10 * rows_after_the_first),
+        ]);
+        let bmsize = table_b1_below_16(bitmap.len());
+        coded.extend(pack(&[
+            table_b4_dh_2,
+            table_b2_dw_10,
+            table_b2_oob,
+            &bmsize,
+        ]));
+        coded.extend(bitmap);
+    }
+    coded.extend(pack(&[&table_b1_below_16(0), &table_b1_below_16(classes)]));
+    let standard_tables = 0x0001;
+    segment_data(standard_tables, &[], classes as u32, classes as u32, &coded)
+}
+
+#[test]
+fn mmr_height_classes_after_the_first_charge_only_their_bitmaps_and_slots() {
+    let one_class = spent(&huffman_dictionary_of_mmr_classes(1), &[]);
+    let new_and_exported_slots = 2 * 2 * SLOT;
+    let collective_and_symbol_10x4 = 2 * 2 * 4;
+    let collective_and_symbol_10x6 = 2 * 2 * 6;
+    assert_eq!(
+        spent(&huffman_dictionary_of_mmr_classes(3), &[]),
+        one_class
+            + new_and_exported_slots
+            + collective_and_symbol_10x4
+            + collective_and_symbol_10x6
     );
 }

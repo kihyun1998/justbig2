@@ -119,7 +119,7 @@ than once:
   67,110,337 before, 33,555,584 and 33,555,633 after.
 - Ordinary pages: `F01_200_TT9` is charged 1,015,664 bytes instead of 1,010,448
   (0.5 % more), `F01_200_TT10` 1,011,600 (0.1 %) and Annex H.1's three small
-  pages 15,349 instead of 4,853. Every `.jb2` file of the T.88 conformance data
+  pages 15,253 instead of 4,853. Every `.jb2` file of the T.88 conformance data
   gave the same pixels or the same error as before.
 
 ## What stays uncounted

@@ -432,6 +432,7 @@ fn huffman_symbols(
     budget: &mut Budget,
 ) -> Result<usize> {
     let mut position = 0;
+    let mut mmr_changes = mmr::ChangingElements::default();
     let mut height: u32 = 0;
     let mut classes: u64 = 0;
     while new.len() < params.sdnumnewsyms as usize {
@@ -472,7 +473,7 @@ fn huffman_symbols(
         if bmsize == 0 {
             collective.data.copy_from_slice(bitmap);
         } else {
-            mmr::decode_mmr_bitmap(bitmap, &mut collective, budget)?;
+            mmr::decode_mmr_bitmap(bitmap, &mut collective, &mut mmr_changes, budget)?;
         }
         position += length;
         let mut x: i64 = 0;

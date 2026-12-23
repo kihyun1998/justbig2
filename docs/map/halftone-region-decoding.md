@@ -120,7 +120,8 @@ requires but the decoder does not check is under *Not checked*: the rule of
 
 The pattern dictionary and halftone region items of `allocation-budget.md`,
 *What the budget counts*, and the MMR decoder's lists of its *Lists built from
-the input*, once for each MMR-coded bitmap.
+the input*. The bitplanes of a region share the two lists (`mmr-decoding.md`,
+*Lines*), held by `mmr_bitplanes_after_the_first_charge_nothing_more`.
 `a_halftone_page_charges_each_bitmap_and_the_gray_scale_values` decodes a
 page under exactly the sum of those items and of the lists every stream is
 charged for, and fails one byte short;
