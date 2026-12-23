@@ -97,9 +97,8 @@ code table segments (README, "Limitations").
 
 - `HuffmanState` reads bits past the end of its data as 0 without an error,
   and `offset()` counts them too, so it can pass the data's length. These
-  are the module's public behaviour, kept while #12 replaces the decoder's
-  parts one at a time. `get_bits` of more than 32 bits returns the last 32
-  read. A truncated Huffman symbol dictionary reads export runs of 0 from
-  those 0-bits; the export run limit ends it
+  are the module's public behaviour. `get_bits` of more than 32 bits returns
+  the last 32 read. A truncated Huffman symbol dictionary reads export runs of
+  0 from those 0-bits; the export run limit ends it
   (`symbol-dictionary-decoding.md`). A text region checks `past_end` after each
   value instead (`text-region-decoding.md`).
