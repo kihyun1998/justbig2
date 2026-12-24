@@ -343,7 +343,7 @@ pub struct Decoder { /* ... */ }
 
 impl Decoder {
     pub fn new() -> Self;
-    pub fn new_embedded(global: GlobalContext) -> Self;
+    pub fn new_embedded() -> Self;
     pub fn write(&mut self, data: &[u8]) -> Result<()>;
     pub fn page(&mut self) -> Option<Page>;
 }
