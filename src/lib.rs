@@ -97,8 +97,9 @@ pub fn decode(data: &[u8]) -> Result<Vec<Page>> {
 
 /// [`decode`], failing with [`Jbig2Error::LimitExceeded`] before the decode
 /// would allocate more than `limit` bytes in total for the page bitmap (the
-/// growth of a page of unknown height included), every generic and text
-/// region bitmap, symbol dictionary slots, every symbol bitmap a dictionary
+/// growth of a page of unknown height included), every generic, text and
+/// refinement region bitmap, the copy of the page area each refinement region
+/// refines, symbol dictionary slots, every symbol bitmap a dictionary
 /// decodes or copies, each refined symbol instance, the symbol ID (IAID)
 /// context of each arithmetic-coded text region and
 /// refinement/aggregate-coded dictionary, the symbol ID table of each

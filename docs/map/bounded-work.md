@@ -16,11 +16,11 @@ refused.
   their checks (the AT pixels, the size of the context slice). With TPGDON or
   TPGRON 1 each row still holds an SLTP decision, and the public
   `decode_generic_region` and `decode_refinement_region` hand the arithmetic
-  decoder back to their caller, so there the rows are read. In a generic
-  region segment nothing follows the bitmap, so the decoder clears TPGDON for
-  width 0. A halftone grid of HGW 0 has no positions, whatever HGH is
-  (`grid_indices`). An MMR bitmap of width 0 needs no such case: each row
-  takes at least one bit, and the rows end with the data.
+  decoder back to their caller, so there the rows are read. In a
+  generic or refinement region segment nothing follows the bitmap, so the
+  decoder clears TPGDON or TPGRON for width 0. A halftone grid of HGW 0 has no
+  positions, whatever HGH is (`grid_indices`). An MMR bitmap of width 0 needs
+  no such case: each row takes at least one bit, and the rows end with the data.
 - **Finding a segment, a page or a symbol.** `Segments` and `Pages` in
   `src/store.rs` keep an index by number (*The index by number*). `Pages` also
   keeps the position of the first open page, which only moves forward since a
@@ -92,9 +92,9 @@ lowest first.
   are supplied, would decide whether a later page decodes.
 - T.88 permits what this refuses. It is a listed exception to the rule that
   only what a clause forbids is refused (`page-composition.md`).
-- Generic regions, pattern dictionaries and the cut of a Huffman height
-  class's collective bitmap have no allowance: they write each pixel of their
-  bitmap once. Drawing a region on its page has none either: it happens once a
+- Generic and refinement regions, pattern dictionaries and the cut of a Huffman
+  height class's collective bitmap have no allowance: they write each pixel of
+  their bitmap once. Drawing a region on its page has none either: it happens once a
   segment and touches at most two bytes for each byte of the region's bitmap.
 - The public `decode_text_region` and `decode_halftone_region` have none: the
   allowance is defined by the segment, and they are given no segment. Their

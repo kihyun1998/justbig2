@@ -74,6 +74,34 @@ pages 34 to 36 of the PDF (0-based page indexes 33 to 35) rendered with
   a row below, is `InvalidData`. Every `i8` pair is a valid RA2, so RA2 is
   not checked. Template 1 has no AT pixel and `grat` is not read for it.
 
+## A region that refines the page
+
+An immediate generic refinement region segment (types 42 and 43) that refers to
+no segment (#26; one that refers to a segment: `page-composition.md`,
+*Segments the decoder does not decode*):
+
+- GRREFERENCE is the page buffer "restricted to the area of the page buffer
+  specified by this segment's region segment information field" (7.4.7.4),
+  GRREFERENCEDX and GRREFERENCEDY are 0 (Table 38), and the result replaces
+  that area (7.4.7.5 step 1, 8.2 step 5 c)). A page pixel just outside the area
+  is therefore outside the reference and reads as 0, for the template and for
+  the TPGR test. That is why the area is copied (`Page::contents_of`): lending
+  the whole page with an offset would read the page's pixel there.
+- The copy is clipped to the page, so the part of the region outside the page
+  has a reference of 0 too. T.88 does not say what the reference holds there;
+  0 is what 6.3.5.2 gives outside a reference bitmap.
+- On a page of unknown height the rows the buffer does not hold yet are copied
+  as the page's default pixel value, which is what the page holds there (8.2
+  step 3). The page does not grow for the copy, only when the region is drawn,
+  after the stripe rules (`page-composition.md`, *Stripes*).
+- A flags bit from 2 to 7 set is `InvalidData` (7.4.7.2), and so is an external
+  combination operator other than REPLACE (7.4.7.5 step 1).
+- `a_refinement_region_reads_the_page_outside_its_area_as_0` holds the first
+  point with contexts worked out by hand from Figures 13, 15 and 16. The other
+  tests take their data from the test encoder, so they do not hold a reading of
+  6.3 it shares with the decoder. The conformance data holds no such segment
+  (*Checked against*).
+
 ## Checked against
 
 - Annex H.1, from `tests/fixtures/annex-h.jbig2`, walking the integer

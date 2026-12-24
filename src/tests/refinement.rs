@@ -311,7 +311,7 @@ const SLTP_FIGURES: [([&str; 2], [&str; 3]); 2] = [
     (["000", "0O "], [" 0 ", "010", " 00"]),
 ];
 
-const NOMINAL_GRAT: [i8; 4] = [-1, -1, -1, -1];
+pub(super) const NOMINAL_GRAT: [i8; 4] = [-1, -1, -1, -1];
 
 #[derive(Clone, Copy)]
 enum Source {
@@ -375,7 +375,7 @@ fn tpgr_value(params: &RefinementRegionParams, x: i64, y: i64) -> Option<u8> {
     uniform.then_some(centre)
 }
 
-fn encode(params: &RefinementRegionParams, image: &Jbig2Image) -> Vec<u8> {
+pub(super) fn encode(params: &RefinementRegionParams, image: &Jbig2Image) -> Vec<u8> {
     let mut encoder = MqEncoder::new();
     let mut stats = vec![0; refinement_stats_size(params.gr_template)];
     encode_into(&mut encoder, &mut stats, params, image);
@@ -426,7 +426,7 @@ fn decode(params: &RefinementRegionParams, data: &[u8], width: u32, height: u32)
     image
 }
 
-fn blobs(rng: &mut Rng, width: u32, height: u32) -> Jbig2Image {
+pub(super) fn blobs(rng: &mut Rng, width: u32, height: u32) -> Jbig2Image {
     let mut image = Jbig2Image::new(width, height);
     if rng.below(4) == 0 {
         image.clear(1);
@@ -444,7 +444,7 @@ fn blobs(rng: &mut Rng, width: u32, height: u32) -> Jbig2Image {
     image
 }
 
-fn refined_from(
+pub(super) fn refined_from(
     rng: &mut Rng,
     params: &RefinementRegionParams,
     width: u32,
@@ -468,7 +468,7 @@ fn offset(rng: &mut Rng) -> i32 {
     }
 }
 
-fn random_params(rng: &mut Rng, template: u8, tpgron: bool) -> RefinementRegionParams {
+pub(super) fn random_params(rng: &mut Rng, template: u8, tpgron: bool) -> RefinementRegionParams {
     let mut grat = NOMINAL_GRAT;
     if template == 0 && rng.below(2) == 0 {
         let (x, y) = rng.at_pixel();

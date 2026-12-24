@@ -181,7 +181,8 @@ Read as follows:
 ## Region combination operator
 
 An external combination operator above 4 is `InvalidData`: 7.4.1.5 defines
-0 to 4. It is checked before the region is decoded.
+0 to 4. It is checked before the region is decoded. A refinement region that
+refines the page must have REPLACE (7.4.7.5 step 1); another is `InvalidData`.
 
 ## Segments the decoder does not decode
 
@@ -189,8 +190,11 @@ Which of them are errors is the maintainer's decision (#22, 2026-12-09):
 unsupported data is never blank output returned as `Ok`.
 
 - `UnsupportedFeature`: the intermediate regions (types 4, 20, 36 and 40),
-  which need an auxiliary buffer (8.2 step 5), and the immediate refinement
-  regions (42 and 43), whether or not they refer to a segment. Whether the
+  which need an auxiliary buffer (8.2 step 5), and an immediate refinement
+  region (42 and 43) that refers to a segment, whose reference is that
+  segment's auxiliary buffer (7.4.7.4). One that refers to no segment is
+  decoded (`refinement-region-decoding.md`, *A region that refines the
+  page*). Whether the
   region's page is open is checked first, so one outside its page is
   `InvalidData` like any other region.
 - `UnsupportedFeature` too: a color palette (54, 7.4.16). It is not a region, so
@@ -237,7 +241,8 @@ judgement of #18's worker:
 - segment numbers out of increasing order (D.1, D.2) and a number of pages
   in the file header other than the pages in the file (D.4.3);
 - page segment flags bits 0, 1, 5 and 6 (7.4.8.5), which 8.2 offers to the
-  decoder for optimisation, and region segment flags bits 4 to 7 (7.4.1.5);
+  decoder for optimisation (a refinement region is decoded on a page whose
+  bit 1 says it has none), and region segment flags bits 4 to 7 (7.4.1.5);
 - region segment flags bit 3 (COLEXTFLAG, 7.4.1.5), which marks a coloured
   region. A page that might contain coloured segments is already
   `UnsupportedFeature` (*The page buffer*), so only a stream that contradicts

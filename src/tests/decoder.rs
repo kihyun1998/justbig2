@@ -6,16 +6,22 @@ use crate::decode_with_limit;
 use crate::decoder::{Decoder, DecoderState};
 use crate::error::{Jbig2Error, Result};
 use crate::header::MAGIC;
-use crate::image::Jbig2Image;
+use crate::image::{ComposeOp, Jbig2Image};
+use crate::refinement::{refinement_stats_size, RefinementRegionParams};
+use crate::tests::api::page_rows;
 use crate::tests::budget::{
     embedded, end_of_page, end_of_stripe, generic_region, is_invalid_data,
     lists_and_the_page_given, lists_of, page_info, region_info, segment, UNKNOWN_HEIGHT,
 };
+use crate::tests::generic::{rows, Rng};
 use crate::tests::image::black;
 use crate::tests::mmr::{annex_h_segment_data, annex_h_segments, pack, ANNEX_H, EOFB};
 use crate::tests::page::{page_pixels, STRIPES_OF_4};
+use crate::tests::refinement::{
+    blobs, encode, encode_decisions, params_with_grat, random_params, refined_from, NOMINAL_GRAT,
+};
 use crate::tests::segment::make_segment_header;
-use crate::tests::symbol_dict::{segment_data, Coder, TEMPLATE_0_AT};
+use crate::tests::symbol_dict::{segment_data, template_0, Coder, TEMPLATE_0_AT};
 use crate::tests::text::dictionary_of;
 use crate::tests::work::{instances, numbered, text_data, TOP_LEFT};
 
@@ -509,13 +515,22 @@ fn an_extension_shorter_than_its_type_field_is_invalid_data() {
     ]));
 }
 
-const REGIONS_NOT_DECODED: [(u8, &str); 6] = [
+const REGIONS_NOT_DECODED: [(u8, &str); 4] = [
     (4, "intermediate text region (type 4)"),
     (20, "intermediate halftone region (type 20)"),
     (36, "intermediate generic region (type 36)"),
     (40, "intermediate generic refinement region (type 40)"),
-    (42, "immediate generic refinement region (type 42)"),
-    (43, "immediate lossless generic refinement region (type 43)"),
+];
+
+const REFERRING_REFINEMENTS_NOT_DECODED: [(u8, &str); 2] = [
+    (
+        IMMEDIATE_REFINEMENT,
+        "immediate generic refinement region (type 42) referring to a segment",
+    ),
+    (
+        IMMEDIATE_LOSSLESS_REFINEMENT,
+        "immediate lossless generic refinement region (type 43) referring to a segment",
+    ),
 ];
 
 #[test]
@@ -535,6 +550,326 @@ fn a_region_the_decoder_does_not_decode_is_unsupported() {
             );
         }
     }
+}
+
+const IMMEDIATE_REFINEMENT: u8 = 42;
+const IMMEDIATE_LOSSLESS_REFINEMENT: u8 = 43;
+const REPLACE: u8 = 4;
+const REGION_FLAGS_AT: usize = 16;
+const REFINEMENT_FLAGS_AT: usize = 17;
+const TEMPLATE_1: u8 = 0x01;
+const TPGRON: u8 = 0x02;
+
+fn refinement_info(width: u32, height: u32, x: u32, y: u32) -> Vec<u8> {
+    let mut data = region_info(width, height, x, y);
+    data[REGION_FLAGS_AT] = REPLACE;
+    data
+}
+
+fn default_black(mut page_info: Vec<u8>) -> Vec<u8> {
+    let page_flags_at = SEGMENT_HEADER_BYTES + 16;
+    page_info[page_flags_at] = 0x04;
+    page_info
+}
+
+#[test]
+fn a_refinement_region_reads_the_page_outside_its_area_as_0() {
+    let sltp = 0b0000_001000;
+    let coded = encode_decisions(
+        &[
+            (sltp, 1),
+            (0b0000_001111, 1),
+            (0b0001_011111, 0),
+            (0b0000_011010, 1),
+            (sltp, 0),
+            (0b0100_101111, 0),
+            (0b0101_111010, 0),
+            (sltp, 0),
+            (0b0010_101100, 1),
+            (0b0101_111100, 0),
+            (0b1000_111000, 1),
+        ],
+        refinement_stats_size(1),
+    );
+    let mut data = refinement_info(3, 3, 1, 1);
+    data.push(TEMPLATE_1 | TPGRON);
+    data.extend_from_slice(&coded);
+    for seg_type in [IMMEDIATE_REFINEMENT, IMMEDIATE_LOSSLESS_REFINEMENT] {
+        let pages = decode_embedded(&embedded(&[
+            default_black(page_info(5, 5, 0)),
+            segment(1, seg_type, &[], &data),
+            end_of_page(2),
+        ]))
+        .unwrap();
+        assert_eq!(
+            page_rows(&pages[0], (0, 0), (5, 5)),
+            ["#####", "##.##", "#.#.#", "##.##", "#####"],
+            "type {seg_type}"
+        );
+    }
+}
+
+#[test]
+fn an_immediate_refinement_region_referring_to_a_segment_is_unsupported() {
+    let data = white_refinement(16, 16, 0, 0);
+    for (seg_type, name) in REFERRING_REFINEMENTS_NOT_DECODED {
+        let after = |page: Vec<Vec<u8>>, referred: &[u8]| {
+            let refinement = segment(2, seg_type, referred, &data);
+            decode_embedded(&embedded(&[page.concat(), refinement, end_of_page(3)]))
+                .map(|pages| pages.len())
+        };
+        let page = || vec![page_info(16, 16, 0), generic_region(1, 16, 16, 0, 0)];
+        assert_eq!(after(page(), &[]), Ok(1));
+        for referred in [&[1][..], &[0, 1]] {
+            assert_eq!(
+                after(page(), referred),
+                Err(Jbig2Error::UnsupportedFeature(name.into())),
+                "referring to {referred:?}"
+            );
+        }
+        for referred in [&[][..], &[1]] {
+            let on_no_page = after(vec![], referred);
+            assert!(
+                matches!(on_no_page, Err(Jbig2Error::InvalidData(_))),
+                "{on_no_page:?}"
+            );
+        }
+    }
+}
+
+fn refinement_data(
+    params: &RefinementRegionParams,
+    refined: &Jbig2Image,
+    x: u32,
+    y: u32,
+) -> Vec<u8> {
+    let mut data = refinement_info(refined.width, refined.height, x, y);
+    data.push(params.gr_template | u8::from(params.tpgron) << 1);
+    if params.gr_template == 0 {
+        data.extend(params.grat.map(|at| at as u8));
+    }
+    data.extend_from_slice(&encode(params, refined));
+    data
+}
+
+fn white_refinement(width: u32, height: u32, x: u32, y: u32) -> Vec<u8> {
+    let params = RefinementRegionParams {
+        reference: Jbig2Image::new(width, height),
+        ..params_with_grat(0, NOMINAL_GRAT)
+    };
+    refinement_data(&params, &Jbig2Image::new(width, height), x, y)
+}
+
+fn drawn(number: u32, image: &Jbig2Image) -> Vec<u8> {
+    let mut data = region_info(image.width, image.height, 0, 0);
+    data[REGION_FLAGS_AT] = REPLACE;
+    let arithmetic_template_0 = 0x00;
+    data.push(arithmetic_template_0);
+    data.extend(TEMPLATE_0_AT.map(|at| at as u8));
+    let mut coder = Coder::new(0);
+    coder.generic(&template_0(), image);
+    data.extend_from_slice(&coder.finish());
+    segment(number, 38, &[], &data)
+}
+
+struct RefinedPage {
+    info: Vec<u8>,
+    drawn: Jbig2Image,
+    ends: Vec<Vec<u8>>,
+    before: Jbig2Image,
+}
+
+impl RefinedPage {
+    fn refined_at(
+        &self,
+        rng: &mut Rng,
+        case: u32,
+        (x, y): (u32, u32),
+        (width, height): (u32, u32),
+    ) {
+        let mut reference = Jbig2Image::new(width, height);
+        for row in 0..height {
+            for column in 0..width {
+                let value = self.before.get_pixel(x + column, y + row);
+                reference.set_pixel(column, row, value);
+            }
+        }
+        let params = RefinementRegionParams {
+            reference,
+            reference_dx: 0,
+            reference_dy: 0,
+            ..random_params(rng, (case % 2) as u8, case % 4 >= 2)
+        };
+        let refined = refined_from(rng, &params, width, height);
+        let mut expected = self.before.clone();
+        for row in 0..height {
+            for column in 0..width {
+                expected.set_pixel(x + column, y + row, refined.get_pixel(column, row));
+            }
+        }
+
+        let refinement = refinement_data(&params, &refined, x, y);
+        let mut stream = vec![
+            self.info.clone(),
+            drawn(1, &self.drawn),
+            segment(2, IMMEDIATE_REFINEMENT, &[], &refinement),
+        ];
+        stream.extend_from_slice(&self.ends);
+        let pages = decode_embedded(&embedded(&stream)).unwrap();
+        let size = (self.before.width, self.before.height);
+        assert_eq!((pages[0].width, pages[0].height), size);
+        assert_eq!(
+            page_rows(&pages[0], (0, 0), size),
+            rows(&expected),
+            "case {case}: {width}x{height} at ({x}, {y}), {params:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refinement_region_replaces_the_part_of_the_page_it_covers() {
+    let mut rng = Rng(26);
+    for case in 0..200 {
+        let before = blobs(&mut rng, 30, 12);
+        let info = page_info(30, 12, 0);
+        let page = RefinedPage {
+            info: if case % 8 >= 4 {
+                default_black(info)
+            } else {
+                info
+            },
+            drawn: before.clone(),
+            ends: vec![end_of_page(3)],
+            before,
+        };
+        let at = (rng.below(34) as u32, rng.below(14) as u32);
+        let size = (1 + rng.below(40) as u32, 1 + rng.below(16) as u32);
+        page.refined_at(&mut rng, case, at, size);
+    }
+}
+
+#[test]
+fn rows_a_page_of_unknown_height_does_not_hold_are_refined_from_its_default_pixel_value() {
+    let mut rng = Rng(27);
+    for case in 0..64 {
+        let black = case % 8 >= 4;
+        let rows_held = 1 + case % 3;
+        let drawn = blobs(&mut rng, 20, rows_held);
+        let mut before = Jbig2Image::new(20, 8);
+        before.clear(u8::from(black));
+        before.compose(&drawn, 0, 0, ComposeOp::Replace).unwrap();
+        let info = page_info(20, UNKNOWN_HEIGHT, 0x8008);
+        let page = RefinedPage {
+            info: if black { default_black(info) } else { info },
+            drawn,
+            ends: vec![end_of_stripe(3, 7), end_of_page(4)],
+            before,
+        };
+        let at = (rng.below(22) as u32, rng.below(6) as u32);
+        let size = (1 + rng.below(24) as u32, 8 - at.1);
+        page.refined_at(&mut rng, case, at, size);
+    }
+}
+
+fn refining(data: &[u8]) -> Result<usize> {
+    decode_embedded(&embedded(&[
+        page_info(16, 16, 0),
+        segment(1, IMMEDIATE_REFINEMENT, &[], data),
+        end_of_page(2),
+    ]))
+    .map(|pages| pages.len())
+}
+
+#[test]
+fn a_refinement_region_of_the_page_not_combined_by_replace_is_invalid_data() {
+    let mut data = white_refinement(16, 16, 0, 0);
+    assert_eq!(refining(&data), Ok(1));
+    for op in (0..8).filter(|&op| op != REPLACE) {
+        data[REGION_FLAGS_AT] = op;
+        let result = refining(&data);
+        assert!(
+            matches!(result, Err(Jbig2Error::InvalidData(_))),
+            "operator {op}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_reserved_refinement_region_flag_is_invalid_data() {
+    let data = white_refinement(16, 16, 0, 0);
+    for bit in 2..8 {
+        let mut data = data.clone();
+        data[REFINEMENT_FLAGS_AT] |= 1 << bit;
+        let result = refining(&data);
+        assert!(
+            matches!(result, Err(Jbig2Error::InvalidData(_))),
+            "bit {bit}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refinement_region_shorter_than_its_header_is_invalid_data() {
+    let mut template_1 = white_refinement(16, 16, 0, 0);
+    template_1[REFINEMENT_FLAGS_AT] = TEMPLATE_1;
+    for (data, header_bytes) in [(white_refinement(16, 16, 0, 0), 22), (template_1, 18)] {
+        for present in 0..header_bytes {
+            assert_eq!(
+                refining(&data[..present]),
+                Err(Jbig2Error::InvalidData(
+                    "generic refinement region segment too short".into()
+                )),
+                "{present} of {header_bytes} bytes"
+            );
+        }
+        assert_eq!(refining(&data[..header_bytes + 1]), Ok(1));
+    }
+}
+
+#[test]
+fn a_refinement_region_charges_its_reference_and_its_bitmap() {
+    let (page_bytes, reference_bytes, region_bytes) = (2 * 16, 2 * 12, 3 * 20);
+    let stream = embedded(&[
+        page_info(16, 16, 0),
+        segment(
+            1,
+            IMMEDIATE_REFINEMENT,
+            &[],
+            &white_refinement(24, 20, 1, 4),
+        ),
+        end_of_page(2),
+    ]);
+    let exact = lists_and_the_page_given(3) + page_bytes + reference_bytes + region_bytes;
+    let decoded = |limit| decode_embedded_with_limit(&stream, limit).map(|pages| pages.len());
+    assert_eq!(decoded(exact), Ok(1));
+    assert_eq!(decoded(exact - 1), Err(Jbig2Error::LimitExceeded));
+}
+
+#[test]
+fn a_refinement_region_the_stripe_rules_refuse_leaves_the_page_as_it_was() {
+    let striped = || page_info(8, UNKNOWN_HEIGHT, STRIPES_OF_4);
+    let two_rows = || generic_region(1, 8, 2, 0, 0);
+    for (before, height, y) in [
+        (vec![striped(), two_rows()], 1, 5),
+        (vec![striped(), two_rows(), end_of_stripe(2, 2)], 2, 2),
+    ] {
+        let mut decoder = Decoder::new_embedded();
+        decoder.write(&embedded(&before)).unwrap();
+        let data = white_refinement(8, height, 0, y);
+        let result = decoder.write(&segment(3, IMMEDIATE_REFINEMENT, &[], &data));
+        assert!(
+            matches!(result, Err(Jbig2Error::InvalidData(_))),
+            "{result:?}"
+        );
+        let held = decoder.pages[0].page.image.as_ref().unwrap();
+        assert_eq!(held.height, 2);
+    }
+    assert!(is_invalid_data(&[
+        striped(),
+        end_of_stripe(1, 3),
+        segment(2, IMMEDIATE_REFINEMENT, &[], &white_refinement(8, 1, 8, 4)),
+        end_of_page(3),
+    ]));
 }
 
 #[test]
@@ -604,7 +939,7 @@ fn a_region_the_decoder_does_not_decode_outside_its_open_page_is_invalid_data() 
 #[test]
 fn the_first_of_an_invalid_and_an_unsupported_segment_decides_the_error() {
     let reserved = |number| segment(number, 1, &[], &[]);
-    let unsupported = |number| segment(number, 42, &[], &region_info(16, 16, 0, 0));
+    let unsupported = |number| segment(number, 40, &[], &region_info(16, 16, 0, 0));
     let error = |first, second| {
         decode_embedded(&embedded(&[
             page_info(16, 16, 0),
@@ -623,7 +958,7 @@ fn the_first_of_an_invalid_and_an_unsupported_segment_decides_the_error() {
     assert_eq!(
         error(unsupported(1), reserved(2)),
         Err(Jbig2Error::UnsupportedFeature(
-            "immediate generic refinement region (type 42)".into()
+            "intermediate generic refinement region (type 40)".into()
         ))
     );
 }

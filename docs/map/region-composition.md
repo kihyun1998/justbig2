@@ -14,7 +14,9 @@ callers in `src/page.rs`, `src/text.rs` and `src/halftone.rs`; issue #6).
   (`u32`, from the region segment information) widened with `i64::from`, a
   halftone grid position as the `i64` it is computed in, a text glyph's
   placement computed in `i128` and clamped to `i64`
-  (`text-region-decoding.md`).
+  (`text-region-decoding.md`). `Page::contents_of`, which copies the area of
+  the page a refinement region refines (`refinement-region-decoding.md`),
+  composes the page onto the copy at the region's `x` and `y` negated.
 - A region outside the page, `x` or `y` above `i32::MAX` included, is clipped
   away, not an error. This is the maintainer's decision (#6), made against two
   alternatives: an `InvalidData` error, and reading T.88 first.

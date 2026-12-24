@@ -6,7 +6,7 @@ Decodes JBIG2 (ITU T.88) compressed bi-level images used in PDF documents, fax t
 
 ## Features
 
-- **JBIG2 decoding** — Generic, Text and Halftone regions; see [Supported Segment Types](#supported-segment-types) for what is not decoded yet
+- **JBIG2 decoding** — Generic, Refinement, Text and Halftone regions; see [Supported Segment Types](#supported-segment-types) for what is not decoded yet
 - **Arithmetic & MMR coding** — MQ arithmetic decoder + CCITT Group 4
 - **Symbol dictionaries** — Glyph reuse across pages
 - **Streaming API** — Feed data incrementally or all at once
@@ -79,9 +79,10 @@ The input declares the sizes the decoder allocates, so a stream of a few
 hundred bytes can ask for gigabytes. The `*_with_limit` functions take a limit
 in bytes for one decode and fail with `Jbig2Error::LimitExceeded` before an
 allocation would pass it. The limit counts the page bitmap (the growth of a
-page of unknown height included), every generic and text region bitmap, symbol dictionary slots,
-every symbol bitmap a dictionary decodes or copies, each refined symbol
-instance, the symbol ID (IAID) context of each arithmetic-coded text region and
+page of unknown height included), every generic, text and refinement region
+bitmap, the copy of the page area each refinement region refines, symbol
+dictionary slots, every symbol bitmap a dictionary decodes or copies, each
+refined symbol instance, the symbol ID (IAID) context of each arithmetic-coded text region and
 refinement/aggregate-coded dictionary, the symbol ID table of each
 Huffman-coded text region, each pattern dictionary's collective
 bitmap, pattern slots and patterns, each halftone region's bitmap, skip mask,
@@ -197,7 +198,8 @@ let pixel = page.get_pixel(x, y);
 | 22, 23 | Halftone Region | Supported (arithmetic and MMR) |
 | 36 | Intermediate Generic Region | Not supported (`UnsupportedFeature`) |
 | 38, 39 | Generic Region | Supported |
-| 40, 42, 43 | Refinement Region | Not supported (`UnsupportedFeature`) |
+| 40 | Intermediate Refinement Region | Not supported (`UnsupportedFeature`) |
+| 42, 43 | Refinement Region | Supported where it refers to no segment, and so refines the page; one that refers to a segment is not (`UnsupportedFeature`) |
 | 48 | Page Information | Supported |
 | 49, 50, 51 | End of Page/Stripe/File | Supported |
 | 52 | Profile | Skipped |

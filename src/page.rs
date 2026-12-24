@@ -184,6 +184,32 @@ impl Page {
         image.compose(src, i64::from(x), i64::from(y), op)
     }
 
+    pub(crate) fn contents_of(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        budget: &mut Budget,
+    ) -> Result<Jbig2Image> {
+        let image = self
+            .image
+            .as_ref()
+            .ok_or_else(|| Jbig2Error::InvalidData("page has no image".into()))?;
+        let width = width.min(self.width.saturating_sub(x));
+        let height = if self.height == UNKNOWN_HEIGHT {
+            height
+        } else {
+            height.min(self.height.saturating_sub(y))
+        };
+        let mut contents = Jbig2Image::try_new(width, height, budget)?;
+        if self.default_pixel() {
+            contents.clear(1);
+        }
+        contents.compose(image, -i64::from(x), -i64::from(y), ComposeOp::Replace)?;
+        Ok(contents)
+    }
+
     pub(crate) fn rows_modified(
         &self,
         x: u32,

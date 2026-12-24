@@ -13,6 +13,7 @@ use crate::header::{FileHeader, Organization};
 use crate::image::{ComposeOp, Jbig2Image};
 use crate::mmr;
 use crate::page::{Page, UNKNOWN_HEIGHT};
+use crate::refinement::{self, Refinement};
 use crate::segment::{RegionSegmentInfo, SegmentHeader, SegmentType, UNKNOWN_DATA_LENGTH};
 use crate::store::{Pages, Segments, Unread};
 use crate::symbol_dict::{self, SymbolDict, SymbolTable};
@@ -390,6 +391,13 @@ impl Decoder {
                 let page = self.open_page_for_region(page_number)?;
                 self.decode_immediate_halftone(seg_idx, page)
             }
+            SegmentType::ImmediateGenericRefinementRegion
+            | SegmentType::ImmediateLosslessGenericRefinementRegion
+                if header.referred_to_segments.is_empty() =>
+            {
+                let page = self.open_page_for_region(page_number)?;
+                self.decode_immediate_refinement(seg_idx, page)
+            }
             SegmentType::IntermediateTextRegion => {
                 self.refuse_region(page_number, "intermediate text region (type 4)")
             }
@@ -403,12 +411,13 @@ impl Decoder {
                 page_number,
                 "intermediate generic refinement region (type 40)",
             ),
-            SegmentType::ImmediateGenericRefinementRegion => {
-                self.refuse_region(page_number, "immediate generic refinement region (type 42)")
-            }
+            SegmentType::ImmediateGenericRefinementRegion => self.refuse_region(
+                page_number,
+                "immediate generic refinement region (type 42) referring to a segment",
+            ),
             SegmentType::ImmediateLosslessGenericRefinementRegion => self.refuse_region(
                 page_number,
-                "immediate lossless generic refinement region (type 43)",
+                "immediate lossless generic refinement region (type 43) referring to a segment",
             ),
         }
     }
@@ -625,6 +634,58 @@ impl Decoder {
             let mut state = ArithState::new(region_data)?;
             generic::decode_generic_region(&params, &mut state, &mut image, &mut gb_stats)?;
         }
+
+        self.draw_region(page, &image, &rsi, op)
+    }
+
+    fn decode_immediate_refinement(&mut self, seg_idx: usize, page: usize) -> Result<()> {
+        let too_short =
+            || Jbig2Error::InvalidData("generic refinement region segment too short".into());
+        let data = &self.segments[seg_idx].data;
+        if data.len() < 18 {
+            return Err(too_short());
+        }
+        let rsi = RegionSegmentInfo::parse(&data[..17])?;
+        let op = compose_op(rsi.op)?;
+        if op != ComposeOp::Replace {
+            return Err(Jbig2Error::InvalidData(
+                "generic refinement region of the page not combined by REPLACE (T.88 7.4.7.5)"
+                    .into(),
+            ));
+        }
+        let flags = data[17];
+        if flags & 0xFC != 0 {
+            return Err(Jbig2Error::InvalidData(
+                "reserved generic refinement region flags set (T.88 7.4.7.2)".into(),
+            ));
+        }
+        let template = flags & 1;
+        let (grat, coded) = if template == 0 {
+            let grat = data.get(18..22).ok_or_else(too_short)?;
+            ([grat[0], grat[1], grat[2], grat[3]], &data[22..])
+        } else {
+            ([0; 4], &data[18..])
+        };
+
+        let reference = self.pages[page].page.contents_of(
+            rsi.x,
+            rsi.y,
+            rsi.width,
+            rsi.height,
+            &mut self.budget,
+        )?;
+        let refinement = Refinement {
+            template,
+            bitmap: &reference,
+            dx: 0,
+            dy: 0,
+            tpgron: flags & 2 != 0 && rsi.width != 0,
+            grat: grat.map(|at| at as i8),
+        };
+        let mut image = Jbig2Image::try_new(rsi.width, rsi.height, &mut self.budget)?;
+        let mut gr_stats = vec![0 as ArithCx; refinement::refinement_stats_size(template)];
+        let mut state = ArithState::new(coded)?;
+        refinement::decode_refinement(&refinement, &mut state, &mut image, &mut gr_stats)?;
 
         self.draw_region(page, &image, &rsi, op)
     }

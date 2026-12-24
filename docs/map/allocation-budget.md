@@ -51,8 +51,9 @@ time a decode takes is in `bounded-work.md`.
   after it is composed) are not given back. The limit bounds what one decoder
   can make the allocator hand out, not what is alive at once.
 - Counted: the page bitmap, the bytes a page of unknown height's growth adds, every
-  generic and text region bitmap, symbol dictionary slots for the new and
-  the exported symbols (`n * size_of::<Option<Jbig2Image>>()` each), every
+  generic, text and refinement region bitmap, the copy of the page area each
+  refinement region refines (`refinement-region-decoding.md`), symbol
+  dictionary slots for the new and the exported symbols (`n * size_of::<Option<Jbig2Image>>()` each), every
   symbol bitmap a dictionary decodes or copies (direct, refined or
   aggregated symbols, Huffman height class collective bitmaps, exported
   input symbols), the bitmap of each refined symbol instance, the IAID

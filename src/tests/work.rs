@@ -103,6 +103,17 @@ fn a_generic_region_of_no_width_costs_nothing_per_row() {
 }
 
 #[test]
+fn a_refinement_region_of_no_width_costs_nothing_per_row() {
+    let replace = 4;
+    for (what, flags) in [("TPGRON 0", 1), ("TPGRON 1", 3)] {
+        let mut data = region_info(0, MANY, 0, 0);
+        data[16] = replace;
+        data.extend_from_slice(&[flags, 0]);
+        assert_bounded(what, &[page_info(8, 8, 0), segment(1, 42, &[], &data)]);
+    }
+}
+
+#[test]
 fn a_refined_instance_of_no_width_costs_nothing_per_row() {
     let mut coder = Coder::new(0);
     coder.int("IADT", Some(0)).int("IADT", Some(0));

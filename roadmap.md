@@ -131,9 +131,9 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 ### Step 4.3 — 세그먼트 디스패치
 
 - 타입별 핸들러 라우팅 (0, 4, 6, 7, 16, 20, 22, 23, 36, 38, 39, 40, 42, 43, 48~54, 62)
-- 디코딩하지 않는 영역(4, 20, 36, 40, 42, 43)과 컬러 팔레트(54)는 `UnsupportedFeature`, T.88 7.3이 정의하지 않은 타입은 `InvalidData`, 52·53과 necessary가 아닌 62는 스킵 (`docs/map/page-composition.md`)
+- 디코딩하지 않는 영역(4, 20, 36, 40, 그리고 다른 세그먼트를 참조하는 42, 43)과 컬러 팔레트(54)는 `UnsupportedFeature`, T.88 7.3이 정의하지 않은 타입은 `InvalidData`, 52·53과 necessary가 아닌 62는 스킵 (`docs/map/page-composition.md`)
 
-**테스트:** `tests::segment::dispatch_known_types`, `a_reserved_type_parses_to_no_segment_type`, `tests::decoder::a_region_the_decoder_does_not_decode_is_unsupported`, `a_region_the_decoder_does_not_decode_outside_its_open_page_is_invalid_data`, `a_reserved_segment_type_is_invalid_data`, `a_profile_code_table_or_unnecessary_extension_is_read_past`, `the_first_of_an_invalid_and_an_unsupported_segment_decides_the_error`
+**테스트:** `tests::segment::dispatch_known_types`, `a_reserved_type_parses_to_no_segment_type`, `tests::decoder::a_region_the_decoder_does_not_decode_is_unsupported`, `an_immediate_refinement_region_referring_to_a_segment_is_unsupported`, `a_region_the_decoder_does_not_decode_outside_its_open_page_is_invalid_data`, `a_reserved_segment_type_is_invalid_data`, `a_profile_code_table_or_unnecessary_extension_is_read_past`, `the_first_of_an_invalid_and_an_unsupported_segment_decides_the_error`
 
 
 ### Step 4.4 — 페이지 관리
@@ -227,6 +227,12 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 ### Step 7.2 — TPGRON (Typical Prediction)
 
 **테스트:** `tests::refinement::tpgron_prediction`, `tpgron_template0`, `tpgron_implicit_value_uniform_ref`, `tpgron_predicts_pixels_whose_reference_neighbourhood_is_uniform`, `tpgron_reads_the_reference_outside_its_bounds_as_0`, `tpgron_decodes_a_pixel_whose_neighbourhood_is_not_uniform`, `tpgron_predicts_rows_in_the_test_encoder_data`, `the_sltp_contexts_are_figures_14_and_15_gathered_as_the_template_is`, `pixels_decoded_in_the_sltp_context_share_it_with_sltp`
+
+### Step 7.3 — 페이지를 정제하는 영역 세그먼트 (42, 43)
+
+- 다른 세그먼트를 참조하지 않으면 영역이 덮는 페이지 부분을 참조 비트맵으로 삼아 정제하고 그 자리를 대체 (T.88 7.4.7.4, 7.4.7.5, `docs/map/refinement-region-decoding.md`)
+
+**테스트:** `tests::decoder::a_refinement_region_reads_the_page_outside_its_area_as_0`, `a_refinement_region_replaces_the_part_of_the_page_it_covers`, `rows_a_page_of_unknown_height_does_not_hold_are_refined_from_its_default_pixel_value`, `a_refinement_region_of_the_page_not_combined_by_replace_is_invalid_data`, `a_reserved_refinement_region_flag_is_invalid_data`, `a_refinement_region_shorter_than_its_header_is_invalid_data`, `a_refinement_region_charges_its_reference_and_its_bitmap`, `a_refinement_region_the_stripe_rules_refuse_leaves_the_page_as_it_was`, `tests::work::a_refinement_region_of_no_width_costs_nothing_per_row`
 
 ---
 
