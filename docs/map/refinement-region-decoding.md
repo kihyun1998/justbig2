@@ -131,9 +131,9 @@ no segment (#26; one that refers to a segment: `page-composition.md`,
     all 175 that differ use template 1 or template 0 with its nominal AT
     pixels. This decoder, changed to read the pixels from the reference's
     right edge to the next multiple of 32 from the page or its default value,
-    gives PDFium's picture for 122 of those 175. So PDFium seems to read
-    padding bits there, where 6.3.5.2 gives 0; the other 53, and the 126 with
-    a region past the page, were not reproduced.
+    gives PDFium's picture for 122 of those 175, and for 30 of the 126 with a
+    region past the page. So PDFium seems to read padding bits there, where
+    6.3.5.2 gives 0; the other 53 and 96 were not reproduced.
 - Refinement inside a text region or a symbol dictionary goes through
   `refinement::decode_refinement` (`grep -rn decode_refinement src
   --include=*.rs` outside `src/tests/` shows the callers), which borrows
