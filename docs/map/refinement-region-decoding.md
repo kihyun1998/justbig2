@@ -119,6 +119,21 @@ no segment (#26; one that refers to a segment: `page-composition.md`,
   dictionary or a text region (`codeStreamTest1_TT5`,
   `codeStreamTest2_TT6`, `codeStreamTest3_TT8`) fail before it
   (`symbol-dictionary-decoding.md`, 2026-12-08).
+- PDFium 161.0.8216.0 (the binary in `pypdfium2` 5.16.0; its source was not
+  read), 2026-12-24, on regions that refine the page (type 42), written by
+  the test encoder on random pages and wrapped in a PDF: templates 0 and 1,
+  TPGRON on and off, moved AT pixels, both default pixel values.
+  - Region widths that are multiples of 32 on a page 64 wide: 2,400 of 2,400
+    pages are the same, 1,136 of them with a region that reaches past the
+    page.
+  - Any width on a page 30 wide: 301 of 1,200 differ, while the same pages
+    without the refinement are all the same. With the region inside the page,
+    all 175 that differ use template 1 or template 0 with its nominal AT
+    pixels. This decoder, changed to read the pixels from the reference's
+    right edge to the next multiple of 32 from the page or its default value,
+    gives PDFium's picture for 122 of those 175. So PDFium seems to read
+    padding bits there, where 6.3.5.2 gives 0; the other 53, and the 126 with
+    a region past the page, were not reproduced.
 - Refinement inside a text region or a symbol dictionary goes through
   `refinement::decode_refinement` (`grep -rn decode_refinement src
   --include=*.rs` outside `src/tests/` shows the callers), which borrows
