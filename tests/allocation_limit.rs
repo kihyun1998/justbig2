@@ -410,6 +410,21 @@ fn cached_globals_are_set_without_rebuilding_their_list() {
     assert!(total <= index, "{total} bytes allocated for {n} segments");
 }
 
+#[test]
+fn global_segments_are_taken_back_without_a_copy() {
+    let n = JUST_PAST_A_DOUBLING;
+    let globals = empty_segments(0..n);
+    let mut given_a_cache = Decoder::new_embedded();
+    given_a_cache.set_global_segments(Decoder::parse_globals(&globals).unwrap());
+    let mut given_the_stream = Decoder::new_embedded();
+    given_the_stream.set_globals(&globals).unwrap();
+    for mut decoder in [given_a_cache, given_the_stream] {
+        let (taken, Allocated { total, .. }) = allocated_while(|| decoder.take_global_segments());
+        assert_eq!(taken.len(), n as usize);
+        assert_eq!(total, 0, "bytes allocated for {n} segments");
+    }
+}
+
 const GROWN_PAGE_STRIDE: u32 = 8192;
 const GROWN_PAGE_ROWS: u32 = 257;
 

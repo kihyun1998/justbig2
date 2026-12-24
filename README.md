@@ -56,22 +56,28 @@ let pages = justbig2::decode_embedded(&data)?;
 let pages = justbig2::decode_embedded_with_globals(&stream, &globals)?;
 
 // Or cache globals for reuse across many images
-let cached = justbig2::Decoder::parse_globals(&globals)?;
+let mut cached = justbig2::Decoder::parse_globals(&globals)?;
+let mut images = Vec::new();
 
-let mut decoder = justbig2::Decoder::new_embedded();
-decoder.set_global_segments(cached);
-decoder.write(&stream)?;
-decoder.finish()?;
-let page = decoder.page();
-
-// The same, for untrusted input (see below)
-let cached = justbig2::Decoder::parse_globals_with_limit(&globals, LIMIT)?;
-let mut decoder = justbig2::Decoder::new_embedded_with_limit(LIMIT);
-decoder.set_global_segments(cached);
-decoder.write(&stream)?;
-decoder.finish()?;
-let page = decoder.page();
+for stream in &streams {
+    let mut decoder = justbig2::Decoder::new_embedded();
+    decoder.set_global_segments(cached);
+    let decoded = decoder.write(stream).and_then(|()| decoder.finish());
+    // Take the globals back before looking at the error
+    cached = decoder.take_global_segments();
+    match decoded {
+        Ok(()) => images.extend(decoder.page()),
+        Err(error) => eprintln!("image skipped: {error}"),
+    }
+}
 ```
+
+`take_global_segments()` moves the cached globals out of the decoder without
+copying them, also after `write()` or `finish()` has failed. An error returned
+with `?` before that call drops them with the decoder. Decoders that run at the
+same time need a cache each. For untrusted input, use
+`parse_globals_with_limit()` and `new_embedded_with_limit()` in the same loop
+(see [Untrusted input](#untrusted-input)).
 
 ### Untrusted input
 

@@ -320,9 +320,9 @@ JBIG2의 핵심 엔트로피 코딩 엔진.
 ### Step 11.2 — Embedded 모드 (PDF 내장)
 
 - 헤더 없는 스트림, 글로벌 심볼 사전
-- `Decoder::parse_globals` → `Decoder::set_global_segments` 전달
+- `Decoder::parse_globals` → `Decoder::set_global_segments` 전달 → `Decoder::take_global_segments`로 되돌려받아 다음 디코더에 전달
 
-**테스트:** `integration::decode_embedded_stream`
+**테스트:** `integration::decode_embedded_stream`, `tests::decoder::global_segments_taken_back_from_each_decoder_decode_every_page_of_annex_h1`, `global_segments_taken_back_after_a_failed_decode_still_decode`, `global_segments_loaded_with_set_globals_are_taken_back_too`, `a_decoder_whose_global_segments_were_taken_has_none`, `allocation_limit::global_segments_are_taken_back_without_a_copy`
 
 ### Step 11.3 — 에러 복원 & 엣지 케이스
 

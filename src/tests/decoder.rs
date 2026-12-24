@@ -3,7 +3,7 @@ use crate::decode_embedded;
 use crate::decode_embedded_with_globals;
 use crate::decode_embedded_with_limit;
 use crate::decode_with_limit;
-use crate::decoder::{Decoder, DecoderState};
+use crate::decoder::{Decoder, DecoderState, StoredSegment};
 use crate::error::{Jbig2Error, Result};
 use crate::header::MAGIC;
 use crate::image::{ComposeOp, Jbig2Image};
@@ -1263,6 +1263,83 @@ fn each_page_of_annex_h1_decodes_as_a_pdf_stores_it() {
             (expected.width, expected.height)
         );
         assert_eq!(page_pixels(&pages[0]), page_pixels(expected));
+    }
+}
+
+fn page_drawn_with(
+    globals: Vec<StoredSegment>,
+    stream: &[u8],
+) -> (Result<Vec<u8>>, Vec<StoredSegment>) {
+    let mut decoder = Decoder::new_embedded();
+    decoder.set_global_segments(globals);
+    let decoded = decoder.write(stream).and_then(|()| decoder.finish());
+    let taken_back = decoder.take_global_segments();
+    let pixels = decoded.map(|()| page_pixels(&decoder.page().unwrap()));
+    (pixels, taken_back)
+}
+
+#[test]
+fn global_segments_taken_back_from_each_decoder_decode_every_page_of_annex_h1() {
+    let file = decode(ANNEX_H).unwrap();
+    let (globals, streams) = annex_h_globals_and_pages_as_a_pdf_stores_them();
+    assert!(streams.iter().all(|s| decode_embedded(s).is_err()));
+    let mut cached = Decoder::parse_globals(&globals).unwrap();
+    for (stream, expected) in streams.iter().zip(&file) {
+        let (pixels, taken_back) = page_drawn_with(cached, stream);
+        assert_eq!(pixels, Ok(page_pixels(expected)));
+        cached = taken_back;
+    }
+}
+
+#[test]
+fn global_segments_taken_back_after_a_failed_decode_still_decode() {
+    let page = |referred: &[u8]| {
+        embedded(&[&[page_info(8, 8, 0)], &by_a_text_region(referred)[..]].concat())
+    };
+    let good = page(&[BLACK, THREE_WHITE]);
+    let fails_in_write = page(&[BLACK, THREE_WHITE, MISSING]);
+    let fails_in_finish = &good[..good.len() - 1];
+
+    let globals = embedded(&two_dictionaries_and_a_tables_segment());
+    let mut cached = Decoder::parse_globals(&globals).unwrap();
+    for failing in [&fails_in_write[..], fails_in_finish] {
+        let (failed, taken_back) = page_drawn_with(cached, failing);
+        assert!(
+            matches!(failed, Err(Jbig2Error::InvalidData(_))),
+            "{failed:?}"
+        );
+        let (pixels, taken_back) = page_drawn_with(taken_back, &good);
+        assert_eq!(pixels, Ok(vec![1; 64]));
+        cached = taken_back;
+    }
+}
+
+#[test]
+fn global_segments_loaded_with_set_globals_are_taken_back_too() {
+    let (globals, [first_page, second_page, _]) = annex_h_globals_and_pages_as_a_pdf_stores_them();
+    let expected = page_pixels(&decode(ANNEX_H).unwrap()[1]);
+    let mut decoder = Decoder::new_embedded();
+    decoder.set_globals(&globals).unwrap();
+    decoder.write(&first_page).unwrap();
+    let (pixels, _) = page_drawn_with(decoder.take_global_segments(), &second_page);
+    assert_eq!(pixels, Ok(expected));
+}
+
+#[test]
+fn a_decoder_whose_global_segments_were_taken_has_none() {
+    let globals = embedded(&two_dictionaries_and_a_tables_segment());
+    for referring in [by_a_text_region, by_a_symbol_dictionary] {
+        let mut decoder = Decoder::new_embedded();
+        assert!(decoder.take_global_segments().is_empty());
+        decoder.set_globals(&globals).unwrap();
+        decoder.write(&page_info(8, 8, 0)).unwrap();
+        assert_eq!(decoder.take_global_segments().len(), 3);
+        assert!(decoder.take_global_segments().is_empty());
+        let after = decoder.write(&embedded(&referring(&[BLACK, THREE_WHITE])));
+        assert!(
+            matches!(after, Err(Jbig2Error::InvalidData(_))),
+            "{after:?}"
+        );
     }
 }
 

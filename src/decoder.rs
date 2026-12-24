@@ -193,18 +193,58 @@ impl Decoder {
 
     /// Set pre-parsed global segments directly.
     ///
-    /// Useful when the same globals are shared across many images —
-    /// parse once with [`parse_globals()`](Decoder::parse_globals),
-    /// then reuse with each decoder. The segments are not charged to this
-    /// decoder's limit.
+    /// Useful when the same globals are shared across many images: parse once
+    /// with [`parse_globals()`](Decoder::parse_globals), then hand the segments
+    /// from one decoder to the next, taking them back with
+    /// [`take_global_segments()`](Decoder::take_global_segments). The segments
+    /// are not charged to this decoder's limit.
     pub fn set_global_segments(&mut self, segments: Vec<StoredSegment>) {
         self.global_segments = Segments::already_decoded(segments);
     }
 
+    /// Take the global segments back out of the decoder, to give them to the
+    /// next one with [`set_global_segments()`](Decoder::set_global_segments).
+    ///
+    /// Returns the segments set with
+    /// [`set_global_segments()`](Decoder::set_global_segments) or loaded with
+    /// [`set_globals()`](Decoder::set_globals), without copying them, or an
+    /// empty `Vec` where the decoder has none. Decoding does not change them,
+    /// and they can be taken after [`write()`](Decoder::write) or
+    /// [`finish()`](Decoder::finish) has failed: take them before returning the
+    /// error with `?`, which would drop them with the decoder.
+    ///
+    /// The decoder is left without global segments. A text region, halftone
+    /// region or symbol dictionary it decodes after that and that refers to one
+    /// of them is an `InvalidData` error. Pages already completed can still be
+    /// taken.
+    ///
+    /// The segments are in one decoder at a time, so decoders that run at the
+    /// same time need a cache each: a clone, or a parse of their own.
+    ///
+    /// # Example
+    /// ```ignore
+    /// let mut cached = Decoder::parse_globals(globals_data)?;
+    /// let mut images = Vec::new();
+    /// for stream_data in streams {
+    ///     let mut decoder = Decoder::new_embedded();
+    ///     decoder.set_global_segments(cached);
+    ///     let decoded = decoder.write(stream_data).and_then(|()| decoder.finish());
+    ///     cached = decoder.take_global_segments();
+    ///     match decoded {
+    ///         Ok(()) => images.extend(decoder.page()),
+    ///         Err(error) => eprintln!("image skipped: {error}"),
+    ///     }
+    /// }
+    /// ```
+    pub fn take_global_segments(&mut self) -> Vec<StoredSegment> {
+        core::mem::take(&mut self.global_segments).into_list()
+    }
+
     /// Parse global data and return the resulting segments for caching.
     ///
-    /// Use with [`set_global_segments()`](Decoder::set_global_segments)
-    /// to avoid re-parsing the same globals for every image.
+    /// Use with [`set_global_segments()`](Decoder::set_global_segments) and
+    /// [`take_global_segments()`](Decoder::take_global_segments) to avoid
+    /// re-parsing or copying the same globals for every image.
     pub fn parse_globals(globals_data: &[u8]) -> Result<Vec<StoredSegment>> {
         Decoder::new_embedded().into_segments(globals_data)
     }

@@ -2,7 +2,7 @@
 
 How the decoder sizes and counts what it allocates from sizes the stream
 declares, and from the input itself (`src/budget.rs`, `src/image.rs`,
-`src/store.rs`, issues #1, #2 and #27). What bounds the
+`src/store.rs`, issues #1, #2, #8 and #27). What bounds the
 time a decode takes is in `bounded-work.md`.
 
 ## Sizes
@@ -46,7 +46,8 @@ time a decode takes is in `bounded-work.md`.
 - There is no setter: a limit set after `write()` cannot count what was
   already allocated (the maintainer's decision, #2).
 - Cached globals are limited once, by `Decoder::parse_globals_with_limit`.
-  `set_global_segments` charges nothing to the decoder it sets them on.
+  `set_global_segments` charges nothing to the decoder it sets them on
+  (*What stays uncounted*).
 - The count is cumulative: bytes freed during the decode (a region bitmap
   after it is composed) are not given back. The limit bounds what one decoder
   can make the allocator hand out, not what is alive at once.
@@ -157,6 +158,35 @@ by the caller's writes, so that count would depend on how the caller splits
 the input; and counting the page's whole room was measured and rejected in #2
 (*Striped growth*), and took a page of 1728 × 2339 in stripes of 128 rows from
 1,010,467 to 2,265,808 bytes in #27's review.
+
+## Cached globals
+
+`set_global_segments` takes the cache by value, so one parse used for many
+decoders was cloned for each, symbol bitmaps included, and no limit counted
+the clones. `Decoder::take_global_segments` moves the segments back out, so a
+caller hands one cache from decoder to decoder (the maintainer's decision, #8,
+2026-12-24).
+
+- It can move them because decoding only reads the global segments, so a failed
+  decode leaves them whole too. Held by
+  `global_segments_taken_back_after_a_failed_decode_still_decode`; that nothing
+  is allocated is held by `global_segments_are_taken_back_without_a_copy`.
+- Accepted with it: decoders that run at the same time need a cache each, and a
+  caller that returns an error with `?` before taking the cache back loses it.
+- A shared `Globals` type over `Arc` was offered and not chosen. Taking it
+  through `impl Into` breaks calls whose argument type is inferred
+  (`collect()`, `.into()`, `Default::default()`: E0283), and `alloc::sync` is
+  missing on a target without pointer atomics: the crate compiled for
+  `thumbv6m-none-eabi` before, and not with it (options review of #8, rustc
+  1.91.1). CI builds `thumbv7em` only, so it would not have shown that.
+
+Measured in #8 before the change, with a prototype of the same move
+(2026-12-24; three runs on a busy machine, dropping the decoder included):
+159 pages decoded to the same pictures as with a clone, in 13.3 to 15.4 % less
+time, and the cache still gave the right page after each of 468 failed decodes.
+A clone allocated 208 KB on average. The dictionaries were real ones, moved
+from the pages of 7 scanned books to globals, one page for each set, so how
+much a document saves whose pages share one large dictionary was not measured.
 
 ## IAID context
 

@@ -141,8 +141,9 @@ pub fn decode_embedded_with_limit(data: &[u8], limit: usize) -> Result<Vec<Page>
 /// as in [`decode_embedded`].
 ///
 /// For decoding many images that share the same globals, use
-/// [`Decoder::parse_globals()`] once and [`Decoder::set_global_segments()`]
-/// on each decoder instead, to avoid re-parsing.
+/// [`Decoder::parse_globals()`] once instead, then
+/// [`Decoder::set_global_segments()`] and [`Decoder::take_global_segments()`]
+/// on each decoder in turn, to avoid re-parsing or copying them.
 pub fn decode_embedded_with_globals(data: &[u8], globals: &[u8]) -> Result<Vec<Page>> {
     decode_stream(Decoder::new_embedded(), Some(globals), data)
 }
