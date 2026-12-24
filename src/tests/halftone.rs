@@ -1,10 +1,10 @@
 use super::arith::MqEncoder;
 use super::budget::{
-    embedded, end_of_page, is_invalid_data, lists_and_the_page_given, page_info, region_info,
-    segment,
+    charged, embedded, end_of_page, is_invalid_data, lists_and_the_page_given, page_info,
+    region_info, segment,
 };
 use super::generic::{encode_skipping, rows, Rng};
-use super::mmr::{annex_h_segment_data, pack, EOFB};
+use super::mmr::{annex_h_segment_data, pack, BLACK_1, EOFB, H, V0, WHITE_1};
 use super::refinement::image;
 use crate::budget::Budget;
 use crate::error::Jbig2Error;
@@ -297,17 +297,14 @@ fn an_mmr_bitplane_without_an_eofb_is_invalid_data() {
 
 #[test]
 fn mmr_bitplanes_after_the_first_charge_nothing_more() {
-    let white_1_black_1 = "001000111010";
-    let vertical_0 = "1";
-    let changing_at_each_of_10_pixels = [white_1_black_1.repeat(5), vertical_0.repeat(10)].concat();
+    let white_1_black_1 = [H, WHITE_1, BLACK_1].concat();
+    let changing_at_each_of_10_pixels = [white_1_black_1.repeat(5), V0.repeat(10)].concat();
     let plane = pack(&[&changing_at_each_of_10_pixels, EOFB]);
     let spent = |planes: usize| {
-        let limit = 1 << 20;
-        let mut budget = Budget::new(limit);
         let coded = plane.repeat(planes);
-        decode_gray_scale_image(&mmr_grid(10, 2), planes as u32, None, &coded, &mut budget)
-            .unwrap();
-        limit - budget.remaining().unwrap()
+        charged(|budget| {
+            decode_gray_scale_image(&mmr_grid(10, 2), planes as u32, None, &coded, budget).unwrap();
+        })
     };
     for planes in [2, 8] {
         assert_eq!(spent(planes), spent(1), "{planes} bitplanes");

@@ -134,6 +134,12 @@ fn file(segments: &[Vec<u8>]) -> Vec<u8> {
     buf
 }
 
+pub(super) fn charged(decode: impl FnOnce(&mut Budget)) -> usize {
+    let mut budget = Budget::new(MIB);
+    decode(&mut budget);
+    MIB - budget.remaining().unwrap()
+}
+
 fn slot_bytes(n: usize) -> usize {
     n * size_of::<Option<Jbig2Image>>()
 }

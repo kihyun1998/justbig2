@@ -16,10 +16,10 @@ use crate::text::{
 use super::api::page_rows;
 use super::arith::{MqEncoder, TEST_STREAM};
 use super::budget::{
-    embedded, end_of_page, is_invalid_data, lists_and_the_page_given, page_info,
+    charged, embedded, end_of_page, is_invalid_data, lists_and_the_page_given, page_info,
     references_to_dictionaries, region_info, segment,
 };
-use super::huffman::range_line;
+use super::huffman::{range_line, table_b1_below_16};
 use super::mmr::pack;
 use super::symbol_dict::{segment_data, template_0, with_budget, TEMPLATE_0_AT};
 use super::work::{text_data, TOP_LEFT};
@@ -467,25 +467,22 @@ fn the_iaid_context_and_each_refined_bitmap_are_charged() {
     params.sbrefine = true;
     params.sbrtemplate = 1;
 
-    let limit = 1 << 20;
-    let mut budget = Budget::new(limit);
     let mut state = ArithState::new(&data).unwrap();
     let mut region = Jbig2Image::new(16, 12);
-    decode_text_region_within(
-        &params,
-        &mut state,
-        &mut region,
-        &SymbolTable::new(&[&dict]),
-        2,
-        &mut with_budget(&mut budget),
-    )
-    .unwrap();
+    let spent = charged(|budget| {
+        decode_text_region_within(
+            &params,
+            &mut state,
+            &mut region,
+            &SymbolTable::new(&[&dict]),
+            2,
+            &mut with_budget(budget),
+        )
+        .unwrap();
+    });
     let iaid_of_2_symbols = 2;
     let refined_5x3 = 3;
-    assert_eq!(
-        limit - budget.remaining().unwrap(),
-        iaid_of_2_symbols + refined_5x3
-    );
+    assert_eq!(spent, iaid_of_2_symbols + refined_5x3);
 }
 
 // --- Huffman-coded text regions, through the decoder ---
@@ -677,8 +674,7 @@ fn refined_region(
             bitmap,
         );
         let coded = encoder.flush();
-        assert!(coded.len() < 16);
-        let size = format!("0{:04b}", coded.len());
+        let size = table_b1_below_16(coded.len());
         before.extend([ID_B, "1"]);
         before.extend(codes);
         before.push(&size);

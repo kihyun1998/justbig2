@@ -146,9 +146,9 @@ fn assert_invalid_data(result: crate::error::Result<usize>) {
     );
 }
 
-const H: &str = "001";
+pub(super) const H: &str = "001";
 const P: &str = "0001";
-const V0: &str = "1";
+pub(super) const V0: &str = "1";
 const VR1: &str = "011";
 const VR2: &str = "000011";
 const VR3: &str = "0000011";
@@ -159,6 +159,7 @@ const UNCOMPRESSED_MODE_EXTENSION: &str = "0000001111";
 pub(super) const EOFB: &str = "000000000001000000000001";
 
 const WHITE_0: &str = "00110101";
+pub(super) const WHITE_1: &str = "000111";
 const WHITE_2: &str = "0111";
 const WHITE_3: &str = "1000";
 const WHITE_4: &str = "1011";
@@ -167,6 +168,7 @@ const WHITE_6: &str = "1110";
 const WHITE_8: &str = "10011";
 const WHITE_MAKE_UP_1792: &str = "00000001000";
 const BLACK_0: &str = "0000110111";
+pub(super) const BLACK_1: &str = "010";
 const BLACK_2: &str = "11";
 const BLACK_3: &str = "10";
 const BLACK_4: &str = "011";

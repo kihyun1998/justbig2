@@ -153,10 +153,11 @@ use super::api::page_rows;
 use super::arith::MqEncoder;
 use super::arith_int::encode_value;
 use super::budget::{
-    embedded, end_of_page, is_invalid_data, page_info, referring_segment, segment,
+    charged, embedded, end_of_page, is_invalid_data, page_info, referring_segment, segment,
 };
 use super::generic::{random_image, rows, Rng, FIGURE_H4_A, FIGURE_H4_B};
-use super::mmr::{annex_h_segment_data, pack};
+use super::huffman::table_b1_below_16;
+use super::mmr::{annex_h_segment_data, pack, BLACK_1, H, V0, WHITE_1};
 use super::refinement::image;
 use super::text::dictionary_of;
 use super::work::{aggregates_stating, text_data, white_symbol, TOP_LEFT};
@@ -512,23 +513,11 @@ fn huffman_class(symbol_rows: &[&str]) -> Vec<u8> {
     let table_b1_bmsize_0 = "00000";
     bits.push_str(table_b2_oob);
     bits.push_str(table_b1_bmsize_0);
-    let mut data = bits_to_bytes(&bits);
+    let mut data = pack(&[&bits]);
     for row in symbol_rows {
         data.push(if row.starts_with('#') { 0x80 } else { 0x00 });
     }
     data
-}
-
-fn bits_to_bytes(bits: &str) -> Vec<u8> {
-    bits.as_bytes()
-        .chunks(8)
-        .map(|chunk| {
-            let byte = chunk
-                .iter()
-                .fold(0u8, |byte, &bit| (byte << 1) | u8::from(bit == b'1'));
-            byte << (8 - chunk.len())
-        })
-        .collect()
 }
 
 fn huffman_after_empty_classes(empty: usize, symbol_rows: &[&str]) -> Vec<u8> {
@@ -538,7 +527,7 @@ fn huffman_after_empty_classes(empty: usize, symbol_rows: &[&str]) -> Vec<u8> {
     }
     coded.extend(huffman_class(symbol_rows));
     let table_b1_runs_0_and_1 = "0000000001";
-    coded.extend(bits_to_bytes(table_b1_runs_0_and_1));
+    coded.extend(pack(&[table_b1_runs_0_and_1]));
     let standard_tables = 0x0001;
     segment_data(standard_tables, &[], 1, 1, &coded)
 }
@@ -852,15 +841,9 @@ fn a_dictionary_of_no_symbols_codes_nothing() {
 }
 
 fn spent(data: &[u8], input: &[&SymbolDict]) -> usize {
-    let limit = 1 << 20;
-    let mut budget = Budget::new(limit);
-    decode_symbol_dictionary(
-        data,
-        &SymbolTable::new(input),
-        &mut with_budget(&mut budget),
-    )
-    .unwrap();
-    limit - budget.remaining().unwrap()
+    charged(|budget| {
+        decode_symbol_dictionary(data, &SymbolTable::new(input), &mut with_budget(budget)).unwrap();
+    })
 }
 
 const SLOT: usize = core::mem::size_of::<Option<Jbig2Image>>();
@@ -905,15 +888,13 @@ fn every_bitmap_and_slot_of_a_dictionary_is_charged() {
 
 fn huffman_dictionary_of_mmr_classes(classes: usize) -> Vec<u8> {
     let (table_b4_dh_2, table_b2_dw_10, table_b2_oob) = ("10", "1110111", "111111");
-    let table_b1_below_16 = |value: usize| format!("0{value:04b}");
-    let white_1_black_1 = "001000111010";
-    let vertical_0 = "1";
+    let white_1_black_1 = [H, WHITE_1, BLACK_1].concat();
     let mut coded = Vec::new();
     for class in 1..=classes {
         let rows_after_the_first = 2 * class - 1;
         let bitmap = pack(&[
             &white_1_black_1.repeat(5),
-            &vertical_0.repeat(10 * rows_after_the_first),
+            &V0.repeat(10 * rows_after_the_first),
         ]);
         let bmsize = table_b1_below_16(bitmap.len());
         coded.extend(pack(&[

@@ -536,6 +536,11 @@ pub(super) fn range_line(code: &str, offset: u64) -> String {
     format!("{code}{}", offset_bits(offset, 32))
 }
 
+pub(super) fn table_b1_below_16(value: usize) -> String {
+    assert!(value < 16);
+    format!("0{}", offset_bits(value as u64, 4))
+}
+
 #[test]
 fn standard_tables_decode_every_line_as_annex_b_prints_it() {
     for (index, (name, htoob, rows)) in ANNEX_B.iter().enumerate() {
