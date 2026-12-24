@@ -757,11 +757,17 @@ fn referred_symbols<'a>(
     budget: &mut Budget,
 ) -> Result<SymbolTable<'a>> {
     let mut symbols = SymbolTable::with_room_for(referred.len(), budget)?;
-    referred
-        .iter()
-        .filter_map(|&number| referred_segment(segments, global_segments, number))
-        .filter_map(|s| s.symbol_dict.as_ref())
-        .for_each(|dict| symbols.push(dict));
+    for &number in referred {
+        let segment = referred_segment(segments, global_segments, number);
+        if let Some(dict) = segment.and_then(|s| s.symbol_dict.as_ref()) {
+            symbols.push(dict);
+        } else if segment.and_then(|s| s.header.seg_type) != Some(SegmentType::CodeTable) {
+            return Err(Jbig2Error::InvalidData(
+                "reference to neither a decoded symbol dictionary nor a tables segment (T.88 7.3.1)"
+                    .into(),
+            ));
+        }
+    }
     Ok(symbols)
 }
 

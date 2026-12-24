@@ -113,8 +113,20 @@ Huffman-coded region does not have, so it answers SBHUFF 1 with
   order (Table 34); SBSYMCODELEN is ⌈log2 SBNUMSYMS⌉, 0 for one symbol or
   none. A symbol ID at or past SBNUMSYMS, or naming an empty slot, is
   `InvalidData`.
-- A text region that refers to no dictionary has no symbols: it still
-  decodes the initial STRIPT, and any instance it codes is `InvalidData`.
+- Every segment a text region or a symbol dictionary refers to must be a
+  decoded symbol dictionary or a tables segment (type 53), the types 7.3.1
+  allows both; a tables segment is read past. A number that neither the stream
+  nor its globals holds, or a segment of another kind, is `InvalidData` (#30).
+  Dropping such a reference gave the symbols of the later dictionaries lower
+  IDs: with a dictionary of 1 black symbol and one of 3 white ones, both 4 and 3
+  symbols take a 2-bit ID, and of 20,000 random coded parts 750 decoded as
+  `Ok` with and without the first dictionary, 108 of them to different
+  pictures (measured 2026-12-24 at 67e4782). Held by
+  `a_text_region_refers_only_to_symbol_dictionaries_and_tables` and its
+  symbol dictionary twin.
+- A text region that refers to no segment, or only to tables, has no symbols: it
+  still decodes the initial STRIPT, and any instance it codes is
+  `InvalidData`.
 
 ## What the budget counts
 
@@ -150,6 +162,9 @@ Huffman-coded region does not have, so it answers SBHUFF 1 with
 
 ## Not checked
 
+- That a text region refers to at most eight tables segments, and a symbol
+  dictionary to at most four (7.3.1), and that each refers only to segments
+  with lower numbers than its own (7.2.5).
 - That SBRTEMPLATE is 0 where SBREFINE is 0 (7.4.3.1.1).
 - That the number of user-supplied tables the Huffman flags select equals the
   number of tables segments the region refers to (7.4.3.1.6): a region that

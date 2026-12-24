@@ -1,5 +1,6 @@
 use super::budget::{
-    embedded, end_of_page, page_info, referring_segment, region_info, segment, text_region_at,
+    embedded, end_of_page, page_info, referring_segment, region_info, segment, symbol_dictionary,
+    text_region_at,
 };
 use super::generic::Rng;
 use super::halftone::{grid, halftone_region, Grid};
@@ -208,7 +209,7 @@ fn a_region_of_no_width_is_still_checked() {
 
 const PROFILE: u8 = 52;
 
-fn numbered(mut segment: Vec<u8>, number: u32) -> Vec<u8> {
+pub(super) fn numbered(mut segment: Vec<u8>, number: u32) -> Vec<u8> {
     segment[..4].copy_from_slice(&number.to_be_bytes());
     segment
 }
@@ -242,7 +243,7 @@ fn bytes_already_read_are_dropped_by_the_next_write() {
 fn a_segment_referring_to_many_finds_each_without_a_scan() {
     let n: u16 = 3000;
     let mut segments: Vec<_> = (0..u32::from(n))
-        .map(|number| segment(number, PROFILE, &[], &[]))
+        .map(|number| symbol_dictionary(number, 0))
         .collect();
     segments.push(numbered(page_info(8, 8, 0), u32::from(n)));
     let region = text_region_at(u32::from(n) + 1, 8, 8, 0);
@@ -413,7 +414,7 @@ fn of_two_segments_with_one_number_the_first_is_referred_to() {
     assert_eq!(stream, 0b1110_0000, "the stream's before the globals'");
 }
 
-fn instances(n: u32, (id_bits, id): (u32, u32), first_s: i32, delta_s: i32) -> Vec<u8> {
+pub(super) fn instances(n: u32, (id_bits, id): (u32, u32), first_s: i32, delta_s: i32) -> Vec<u8> {
     let mut coder = Coder::new(id_bits);
     coder.int("IADT", Some(0)).int("IADT", Some(0));
     coder.int("IAFS", Some(first_s)).id(id);

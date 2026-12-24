@@ -43,6 +43,8 @@ aggregate symbols is in `text-region-decoding.md`.
   user-supplied Huffman table (a selection of 3 for DH or DW, or bit 6 set
   for BMSIZE), since code table segments are not decoded.
 - `InvalidData`, each from a clause:
+  - a reference to anything but a decoded symbol dictionary or a tables
+    segment (7.3.1; `text-region-decoding.md`, *Symbols*);
   - flags bit 8 with SDHUFF 1 and SDREFAGG 0, where 7.4.2.1.1 says the bit
     must be 0;
   - a DH or DW selection of 2, which 7.4.2.1.1 does not permit;

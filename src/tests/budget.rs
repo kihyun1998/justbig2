@@ -83,7 +83,7 @@ fn symbol_dictionary_header(n_new: u32, n_exported: u32) -> Vec<u8> {
     )
 }
 
-fn symbol_dictionary(number: u32, n_new: u32) -> Vec<u8> {
+pub(super) fn symbol_dictionary(number: u32, n_new: u32) -> Vec<u8> {
     let mut data = symbol_dictionary_header(n_new, n_new);
     if n_new > 0 {
         let mut coder = Coder::new(0);

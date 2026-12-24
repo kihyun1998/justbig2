@@ -4,15 +4,20 @@ use crate::decode_embedded_with_globals;
 use crate::decode_embedded_with_limit;
 use crate::decode_with_limit;
 use crate::decoder::{Decoder, DecoderState};
-use crate::error::Jbig2Error;
+use crate::error::{Jbig2Error, Result};
 use crate::header::MAGIC;
+use crate::image::Jbig2Image;
 use crate::tests::budget::{
     embedded, end_of_page, end_of_stripe, generic_region, is_invalid_data,
     lists_and_the_page_given, lists_of, page_info, region_info, segment, UNKNOWN_HEIGHT,
 };
+use crate::tests::image::black;
 use crate::tests::mmr::{annex_h_segment_data, annex_h_segments, pack, ANNEX_H, EOFB};
 use crate::tests::page::{page_pixels, STRIPES_OF_4};
 use crate::tests::segment::make_segment_header;
+use crate::tests::symbol_dict::{segment_data, Coder, TEMPLATE_0_AT};
+use crate::tests::text::dictionary_of;
+use crate::tests::work::{instances, numbered, text_data, TOP_LEFT};
 
 const SEGMENT_HEADER_BYTES: usize = 11;
 
@@ -1121,4 +1126,104 @@ fn an_mmr_region_of_unknown_length_without_an_eofb_is_invalid_data() {
         &annex_h_without_eofb,
         44
     ))));
+}
+
+const PAGE_INFO: u8 = 0;
+const BLACK: u8 = 1;
+const THREE_WHITE: u8 = 2;
+const TABLES: u8 = 3;
+const REFERRING: u8 = 4;
+const MISSING: u8 = 99;
+
+fn two_dictionaries_and_a_tables_segment() -> Vec<Vec<u8>> {
+    let white = || Jbig2Image::new(8, 8);
+    vec![
+        dictionary_of(&[black(8, 8)]),
+        numbered(
+            dictionary_of(&[white(), white(), white()]),
+            THREE_WHITE.into(),
+        ),
+        segment(TABLES.into(), 53, &[], &[0; 9]),
+    ]
+}
+
+fn first_symbol_drawn(number: u8, id_bits: u32, referred: &[u8]) -> Vec<u8> {
+    let coded = instances(1, (id_bits, 0), 0, 0);
+    let data = text_data(8, 8, TOP_LEFT, 1, &coded);
+    segment(number.into(), 6, referred, &data)
+}
+
+fn by_a_text_region(referred: &[u8]) -> Vec<Vec<u8>> {
+    vec![first_symbol_drawn(REFERRING, 2, referred)]
+}
+
+fn by_a_symbol_dictionary(referred: &[u8]) -> Vec<Vec<u8>> {
+    let mut coder = Coder::new(0);
+    for run in [0, 1, 3] {
+        coder.int("IAEX", Some(run));
+    }
+    let data = segment_data(0, &TEMPLATE_0_AT, 1, 0, &coder.finish());
+    vec![
+        segment(REFERRING.into(), 0, referred, &data),
+        first_symbol_drawn(REFERRING + 1, 0, &[REFERRING]),
+    ]
+}
+
+fn black_pixels(globals: &[Vec<u8>], segments: &[Vec<u8>]) -> Result<usize> {
+    let stream = [&[page_info(8, 8, 0)], segments].concat();
+    let pages = decode_embedded_with_globals(&embedded(&stream), &embedded(globals))?;
+    Ok(page_pixels(&pages[0]).iter().filter(|&&p| p == 1).count())
+}
+
+fn assert_refers_only_to_dictionaries_and_tables(
+    referring: fn(&[u8]) -> Vec<Vec<u8>>,
+    refused: &[&[u8]],
+) {
+    let before = two_dictionaries_and_a_tables_segment();
+    for referred in [
+        &[BLACK, THREE_WHITE][..],
+        &[TABLES, BLACK, THREE_WHITE],
+        &[BLACK, TABLES, THREE_WHITE],
+    ] {
+        let in_the_stream = [&before[..], &referring(referred)].concat();
+        assert_eq!(black_pixels(&[], &in_the_stream), Ok(64), "{referred:?}");
+        assert_eq!(
+            black_pixels(&before, &referring(referred)),
+            Ok(64),
+            "{referred:?} in the globals"
+        );
+    }
+    for &referred in refused {
+        let result = black_pixels(&[], &[&before[..], &referring(referred)].concat());
+        assert!(
+            matches!(result, Err(Jbig2Error::InvalidData(_))),
+            "{referred:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_text_region_refers_only_to_symbol_dictionaries_and_tables() {
+    assert_refers_only_to_dictionaries_and_tables(
+        by_a_text_region,
+        &[
+            &[MISSING, THREE_WHITE],
+            &[PAGE_INFO, THREE_WHITE],
+            &[REFERRING, THREE_WHITE],
+            &[BLACK, THREE_WHITE, MISSING],
+        ],
+    );
+}
+
+#[test]
+fn a_symbol_dictionary_refers_only_to_symbol_dictionaries_and_tables() {
+    assert_refers_only_to_dictionaries_and_tables(
+        by_a_symbol_dictionary,
+        &[
+            &[MISSING, BLACK, THREE_WHITE],
+            &[PAGE_INFO, BLACK, THREE_WHITE],
+            &[REFERRING, BLACK, THREE_WHITE],
+            &[BLACK, THREE_WHITE, MISSING],
+        ],
+    );
 }
